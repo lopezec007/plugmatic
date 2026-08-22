@@ -81,18 +81,26 @@ if they disagree you are told what each one implies and what offset would have m
 as the standard GMRS 1-22 rather than in a second zone beside it. Same for a generated city
 zone: `zone: Fort Collins` joins the one plugmatic already built.
 
-Ordering:
+Ordering, on a radio **with** zones:
 
 | | |
 |---|---|
-| Zone order | GMRS, then zones made only of your channels, then towns A-Z, then NOAA |
+| Zone order | zones made only of your channels, then GMRS, then towns A-Z, then NOAA |
+| Within a zone of your own | the order you wrote them in |
 | Within GMRS / NOAA | your channels first, then service order (GMRS 1..22, WX1..WX7) |
 | Within a town zone | alphabetical, your channels taking their place in it |
-| Within a zone of your own | the order you wrote them in |
-| Memory slots | your channels first, from memory 1 |
 
-Memory order matters most on a radio with no zones, like the UV-5RA, where the memory list
-*is* the interface — so your channels are the low numbers.
+On a radio **without** zones — the UV-5RA — the memory list *is* the interface, so the same
+grouping is expressed by position instead:
+
+| | |
+|---|---|
+| Memory order | yours (file order), then GMRS (1..22), then everything else A-Z, then NOAA |
+
+Your channels lead the list there whichever zone they asked for: where memory position is the
+only handle you have on a channel, "mine are the low numbers" is worth more than filing one
+of them under GMRS. Zoned radios keep provider order in memory, because there you navigate
+the zone list and memory position is not visible.
 
 **Your channels are never what gets cut.** On a radio whose memory is smaller than the
 repeater list, the budget truncates distant repeaters; your channels and the fixed GMRS and

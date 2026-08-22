@@ -667,7 +667,7 @@ public class UserChannelMergeTests
                 zone: GMRS
             """).Codeplug;
 
-        var gmrs = Assert.Single(plug.Zones.Where(z => z.Name == "GMRS"));
+        var gmrs = Assert.Single(plug.Zones, z => z.Name == "GMRS");
         Assert.Contains("Work 5", gmrs.ChannelNames);
         Assert.Contains("GMRS 1", gmrs.ChannelNames);
         Assert.Contains("GMRS 22", gmrs.ChannelNames);
@@ -685,7 +685,7 @@ public class UserChannelMergeTests
                 zone: gmrs
             """).Codeplug;
 
-        var gmrs = Assert.Single(plug.Zones.Where(z => z.Name.Equals("GMRS", StringComparison.OrdinalIgnoreCase)));
+        var gmrs = Assert.Single(plug.Zones, z => z.Name.Equals("GMRS", StringComparison.OrdinalIgnoreCase));
         Assert.Equal("GMRS", gmrs.Name);          // canonical spelling survives
         Assert.Contains("Work 5", gmrs.ChannelNames);
     }
@@ -701,13 +701,13 @@ public class UserChannelMergeTests
                 zone: Fort Collins
             """).Codeplug;
 
-        var fc = Assert.Single(plug.Zones.Where(z => z.Name == "Fort Collins"));
+        var fc = Assert.Single(plug.Zones, z => z.Name == "Fort Collins");
         Assert.Contains("FC Simplex", fc.ChannelNames);
         Assert.Contains("W0UPS", fc.ChannelNames);        // the generated repeater is still there
     }
 
     [Fact]
-    public void A_zone_of_your_own_sorts_after_GMRS_and_before_the_towns()
+    public void A_zone_of_your_own_sorts_ahead_of_GMRS_and_the_towns()
     {
         var plug = Build("""
             channels:
@@ -718,8 +718,8 @@ public class UserChannelMergeTests
             """).Codeplug;
 
         var order = plug.Zones.Select(z => z.Name).ToList();
-        Assert.Equal("GMRS", order[0]);
-        Assert.Equal("Personal", order[1]);
+        Assert.Equal("Personal", order[0]);
+        Assert.Equal("GMRS", order[1]);
         Assert.True(order.IndexOf("Personal") < order.IndexOf("Fort Collins"));
         Assert.Equal("NOAA WX", order[^1]);
     }
@@ -757,7 +757,7 @@ public class UserChannelMergeTests
         var plug = result.Codeplug;
 
         // Exactly one "GMRS 5", and it is the one with the tone on it.
-        var mine = Assert.Single(plug.Channels.Where(c => c.Name == "GMRS 5"));
+        var mine = Assert.Single(plug.Channels, c => c.Name == "GMRS 5");
         Assert.Equal(SelectiveCall.Parse("D023N"), ((AnalogChannel)mine).TxTone);
         Assert.Contains(result.Notes, n => n.Contains("Standard GMRS 5 not generated"));
     }
@@ -781,7 +781,7 @@ public class UserChannelMergeTests
 
         // 3108 is the profile's "Colorado"; a second contact for the same ID would make the
         // radio's caller display depend on which one it found first.
-        Assert.Single(plug.Contacts.Where(c => c.DmrId == 3108));
+        Assert.Single(plug.Contacts, c => c.DmrId == 3108);
         var ch = (DigitalChannel)plug.Channels.Single(c => c.Name == "My Colorado");
         Assert.Equal("Colorado", ch.TxContactName);
         Assert.Contains(result.Notes, n => n.Contains("already in the contact list as 'Colorado'"));
@@ -803,7 +803,7 @@ public class UserChannelMergeTests
                 zone: Personal
             """).Codeplug;
 
-        var contact = Assert.Single(plug.Contacts.Where(c => c.DmrId == 31088));
+        var contact = Assert.Single(plug.Contacts, c => c.DmrId == 31088);
         Assert.Equal("Rocky Mtn", contact.Name);
         Assert.Equal(CallType.Group, contact.Type);
     }
@@ -893,5 +893,132 @@ public class UserChannelMergeTests
                      withEmpty.Codeplug.Channels.Select(c => c.Name));
         Assert.Equal(without.Codeplug.Zones.Select(z => z.Name),
                      withEmpty.Codeplug.Zones.Select(z => z.Name));
+    }
+}
+
+/// <summary>
+/// Ordering. A zoned radio expresses the grouping in its zone list; a radio without zones has
+/// only memory position to express it with, so the same order has to appear there.
+/// </summary>
+public class ChannelOrderingTests
+{
+    private static readonly string[] Known = ["d878uv", "dm32uv", "uv5r"];
+    private static readonly RadioCapabilities Dm32 = Dm32uvCodec.Instance.Capabilities;
+    private static readonly RadioCapabilities Uv5r = Uv5rCodec.Instance.Capabilities;
+
+    private static List<Repeater> Repeaters() =>
+    [
+        new Repeater
+        {
+            Callsign = "ZZ9TOP", Output = Frequency.FromMHz(145.115m), Input = Frequency.FromMHz(144.515m),
+            Mode = RepeaterMode.Fm, City = "Yuma", Lat = 40.57, Lon = -105.09, DistanceKm = 5,
+        },
+        new Repeater
+        {
+            Callsign = "AA0AAA", Output = Frequency.FromMHz(146.940m), Input = Frequency.FromMHz(146.340m),
+            Mode = RepeaterMode.Fm, City = "Aspen", Lat = 40.4, Lon = -105.07, DistanceKm = 40,
+        },
+    ];
+
+    private static BuildResult Build(RadioCapabilities caps, string? yaml = null)
+    {
+        var set = yaml is null ? UserChannelSet.Empty : UserChannelSet.LoadText(yaml, Known, "test.yaml");
+        Assert.Empty(set.Validate(caps));
+        var builder = new CodeplugBuilder(caps, new GeneralSettings { RadioId = 3217632, Callsign = "TEST" });
+        return builder.Build(Repeaters(), BuildProfile.ColoradoDefault(),
+                             new GmrsPolicy(true, "2026-08-01T00:00:00Z"), set);
+    }
+
+    private const string TwoZones = """
+        channels:
+          - name: Mine A
+            rx: 146.550
+            radios: [all]
+            zone: Work
+          - name: Mine B
+            rx: 146.560
+            radios: [all]
+            zone: Work
+        """;
+
+    [Fact]
+    public void On_a_zoned_radio_your_zones_come_first_then_GMRS_then_towns_then_NOAA()
+    {
+        var order = Build(Dm32, TwoZones).Codeplug.Zones.Select(z => z.Name).ToList();
+
+        Assert.Equal("Work", order[0]);
+        Assert.Equal("GMRS", order[1]);
+        Assert.Equal("NOAA WX", order[^1]);
+        // Towns fill the middle, alphabetically.
+        var towns = order[2..^1];
+        Assert.Equal(towns.OrderBy(t => t, StringComparer.OrdinalIgnoreCase), towns);
+        Assert.Contains("Aspen", towns);
+        Assert.Contains("Yuma", towns);
+    }
+
+    [Fact]
+    public void On_a_zoneless_radio_memory_order_carries_the_same_grouping()
+    {
+        var plug = Build(Uv5r, TwoZones).Codeplug;
+        var names = plug.Channels.Select(c => c.Name).ToList();
+
+        Assert.Empty(plug.Zones);                       // nothing to navigate but the memory list
+
+        // 1. Yours, in file order.
+        Assert.Equal("Mine A", names[0]);
+        Assert.Equal("Mine B", names[1]);
+
+        // 2. GMRS, in service order rather than alphabetical (GMRS 2 before GMRS 10).
+        Assert.Equal("GMRS 1", names[2]);
+        Assert.Equal("GMRS 2", names[3]);
+        Assert.True(names.IndexOf("GMRS 2") < names.IndexOf("GMRS 10"));
+        int lastGmrs = names.IndexOf("GMRS 22");
+
+        // 3. Everything else, A-Z — and after every GMRS channel.
+        int aa = names.IndexOf("AA0AAA"), zz = names.IndexOf("ZZ9TOP");
+        Assert.True(lastGmrs < aa, "generated channels must follow GMRS");
+        Assert.True(aa < zz, "generated channels must be alphabetical, not distance-ordered");
+
+        // 4. NOAA last, in service order.
+        Assert.Equal(["WX1", "WX2", "WX3", "WX4", "WX5", "WX6", "WX7"], names[^7..]);
+    }
+
+    [Fact]
+    public void A_zoneless_radio_keeps_your_channels_together_even_when_they_ask_for_GMRS()
+    {
+        // On a radio with no zone selector, "mine are the low numbers" is the only handle you
+        // have on them, so a user channel asking for the GMRS zone still leads the list.
+        var plug = Build(Uv5r, """
+            channels:
+              - name: WORK5
+                rx: 462.6625
+                txTone: D023N
+                radios: [all]
+                zone: GMRS
+            """).Codeplug;
+        var names = plug.Channels.Select(c => c.Name).ToList();
+
+        Assert.Equal("WORK5", names[0]);
+        Assert.Equal("GMRS 1", names[1]);
+    }
+
+    [Fact]
+    public void Reordering_loses_no_channels_and_creates_no_duplicates()
+    {
+        var plug = Build(Uv5r, TwoZones).Codeplug;
+        var names = plug.Channels.Select(c => c.Name).ToList();
+        Assert.Equal(names.Count, names.Distinct(StringComparer.Ordinal).Count());
+        Assert.Empty(CodeplugValidator.Validate(plug, Uv5r));
+    }
+
+    [Fact]
+    public void The_ordering_holds_with_no_user_channels_at_all()
+    {
+        var names = Build(Uv5r).Codeplug.Channels.Select(c => c.Name).ToList();
+        Assert.Equal("GMRS 1", names[0]);
+        int lastGmrs = names.IndexOf("GMRS 22");
+        Assert.True(lastGmrs < names.IndexOf("AA0AAA"));
+        Assert.True(names.IndexOf("AA0AAA") < names.IndexOf("ZZ9TOP"));
+        Assert.Equal(["WX1", "WX2", "WX3", "WX4", "WX5", "WX6", "WX7"], names[^7..]);
     }
 }

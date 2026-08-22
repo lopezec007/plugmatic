@@ -303,14 +303,13 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 plug.Zones.Add(part);
         }
 
-        // ---- zone order: GMRS, your own zones, places A-Z, NOAA last ----
-        // A zone made entirely of your own channels sits near the front rather than being
-        // filed alphabetically among the towns: "Work" and "Family" are things you reach for,
-        // not places you happen to be driving through.
+        // ---- zone order: your own zones, GMRS, places A-Z, NOAA last ----
+        // A zone made entirely of your own channels comes first, ahead of GMRS: "Work" and
+        // "Family" are the things you reach for, not places you happen to be driving through.
         int Rank(Zone z) =>
-            z.Name.StartsWith("GMRS", StringComparison.Ordinal) ? 0
+            z.Name.StartsWith("GMRS", StringComparison.Ordinal) ? 1
             : z.Name.StartsWith(CodeplugValidator.NoaaZoneName, StringComparison.Ordinal) ? 3
-            : z.ChannelNames.All(userNames.Contains) ? 1
+            : z.ChannelNames.All(userNames.Contains) ? 0
             : 2;
         plug.Zones.Sort((a, b) =>
         {
@@ -328,6 +327,14 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         foreach (var zone in plug.Zones.Where(z => Rank(z) == 2))
             zone.ChannelNames.Sort((a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
 
+        // ---- memory order on a radio with no zones ----
+        // Where there is no zone selector the memory list *is* the interface, so the same
+        // grouping has to be expressed by position instead: yours, GMRS, everything else
+        // A-Z, NOAA last. Zoned radios keep provider order in memory, because there the zone
+        // list is what you navigate and memory position is not visible.
+        if (!caps.HasZones)
+            OrderFlatMemory(plug, zones, userNames);
+
         BuildScanLists(plug, notes);
 
         if (plug.Channels.Count > profile.MaxChannels)
@@ -335,6 +342,61 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                       "reduce radius or talkgroup fan-out (channels are distance-sorted, nothing was cut silently).");
 
         return new BuildResult(plug, notes);
+    }
+
+    /// <summary>
+    /// Impose the zone grouping on the channel list itself, for a radio that has no zones.
+    /// The groups are read out of the zone map the builder built anyway — it is used for
+    /// grouping and ordering on every radio, and only *emitted* on those that have zones.
+    ///
+    /// Your channels stay together at the front in the order you wrote them, whichever zone
+    /// they asked for: on a radio where memory position is the only thing you navigate,
+    /// "mine are the low numbers" is worth more than filing one of them under GMRS.
+    /// </summary>
+    private static void OrderFlatMemory(
+        Codeplug plug, Dictionary<string, Zone> zones, HashSet<string> userNames)
+    {
+        var byName = plug.Channels.ToDictionary(c => c.Name, StringComparer.Ordinal);
+        var placed = new HashSet<string>(StringComparer.Ordinal);
+        var ordered = new List<Channel>(plug.Channels.Count);
+
+        void Take(IEnumerable<string> names)
+        {
+            foreach (var name in names)
+                if (placed.Add(name) && byName.TryGetValue(name, out var ch)) ordered.Add(ch);
+        }
+
+        // 1. Yours, in file order.
+        Take(plug.Channels.Where(c => userNames.Contains(c.Name)).Select(c => c.Name));
+
+        // 2. GMRS, in service order (1..22, then any GMRS repeaters) — the order the zone
+        //    was built in, which is the order anyone reads those channels in.
+        if (zones.TryGetValue("GMRS", out var gmrsZone)) Take(gmrsZone.ChannelNames);
+
+        // NOAA is reserved now, before the alphabetical pass below can claim it, so WX1..WX7
+        // stay together at the end rather than being scattered through the alphabet.
+        var noaa = zones.TryGetValue(CodeplugValidator.NoaaZoneName, out var wxZone)
+            ? wxZone.ChannelNames.Where(n => !placed.Contains(n)).ToList()
+            : [];
+        foreach (var name in noaa) placed.Add(name);
+
+        // 3. Everything else generated, alphabetically.
+        Take(plug.Channels.Select(c => c.Name)
+                          .Where(n => !placed.Contains(n) && !noaa.Contains(n))
+                          .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                          .ToList());
+
+        // 4. NOAA last, in service order.
+        placed.ExceptWith(noaa);
+        Take(noaa);
+
+        // Anything the zone map did not account for keeps its existing position at the end;
+        // dropping a channel here would silently lose it.
+        foreach (var ch in plug.Channels)
+            if (placed.Add(ch.Name)) ordered.Add(ch);
+
+        plug.Channels.Clear();
+        plug.Channels.AddRange(ordered);
     }
 
     /// <summary>
