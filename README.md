@@ -41,6 +41,19 @@ back to any earlier state:
 plugmatic write --radio dm32uv --image ~/Plugmatic/radios/dm32uv/<run>/pre-write.bin
 ```
 
+## Before you read or write: Baofeng UV-5R volume
+
+**Turn the UV-5R's volume all the way up before programming it.** On the UV-5R family the
+programming data shares the speaker path, and at low volume the radio can be completely
+silent on the wire — not a slow read or a garbled one, but no answer at all.
+
+This is [CHIRP](https://chirpmyradio.com/)'s long-standing advice, and credit to them for
+it: plugmatic spent three sessions unable to get a single byte out of a UV-5RA, sweeping 40
+baud and control-line combinations with the *correct* handshake among them the whole time.
+The radio answered on the first attempt once the volume was turned up.
+
+If a UV-5R stays silent, check the volume before you check anything else.
+
 ## Linux serial permissions
 
 The programming cable shows up as `/dev/ttyUSB0` owned by group `dialout`:

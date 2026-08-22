@@ -35,6 +35,12 @@ public interface IRadioDefinition
     bool SeparateReadWriteSessions => false;
 
     /// <summary>
+    /// Line rate for this radio's programming port. The AnyTone and DM-32UV run at 115200;
+    /// the UV-5R family is 9600. [each radio's protocol doc §1]
+    /// </summary>
+    int BaudRate => 115200;
+
+    /// <summary>
     /// True when the radio drops and re-creates its own USB device at the end of every
     /// session. Its port is then briefly absent, which the next command must wait out rather
     /// than report as "no radio connected". [d878uv-protocol.md §2]

@@ -57,6 +57,14 @@ public static class DoctorCommand
         foreach (var p in known)
             Console.WriteLine($"        {p.Name}  {p.VidPid}  {p.Description}");
 
+        // The UV-5R volume trap. Not something we can test for, so it is stated rather than
+        // checked — a silent UV-5R is almost always this, and it costs a line to say.
+        Console.WriteLine();
+        Console.WriteLine("  note  Baofeng UV-5R: turn the radio's VOLUME ALL THE WAY UP before reading or");
+        Console.WriteLine("        writing. Its programming data shares the speaker path, and at low volume the");
+        Console.WriteLine("        radio answers nothing at all. (Recommendation courtesy of CHIRP.)");
+        Console.WriteLine();
+
         // RepeaterBook token (warn only)
         bool hasToken = Services.CredentialStore.TryGet("repeaterbook.token", out _);
         Check("RepeaterBook token configured", hasToken,

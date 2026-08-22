@@ -13,3 +13,11 @@ copied or translated):
 
 Data:
 - US ZIP centroid table derived from GeoNames (geonames.org), CC-BY 4.0.
+
+CHIRP (https://chirpmyradio.com/), GPL-3.0
+    The Baofeng UV-5RA serial protocol in docs/formats/uv5r-protocol.md was derived from
+    USB captures of CHIRP programming the radio, and from a codeplug image CHIRP saved.
+    CHIRP's source was not read or copied; the facts come from observing the wire.
+    CHIRP is also the source of the recommendation to set the radio's volume to maximum
+    before programming, which is what finally got this radio to respond.
+

@@ -6,9 +6,9 @@ namespace Plugmatic.Radios.Uv5r;
 /// <summary>
 /// Baofeng UV-5RA: 128 analog memories, no zones, no digital mode.
 ///
-/// Build-only for now. The codeplug it generates is complete and validated against the
-/// radio's real limits, but reading and writing await a radio that answers a handshake —
-/// see docs/formats/uv5r-protocol.md.
+/// The serial protocol is implemented from USB captures of CHIRP talking to this radio
+/// (docs/formats/uv5r-protocol.md). The codec is not: the channel format has not been
+/// derived yet, so `read` can fetch an image but not decode it, and `write` stays off.
 /// </summary>
 public sealed class Uv5rRadio : IRadioDefinition
 {
@@ -19,8 +19,11 @@ public sealed class Uv5rRadio : IRadioDefinition
     public IRadioCodec Codec => Uv5rCodec.Instance;
     public IRadioProtocol CreateProtocol() => new Uv5rProtocol();
 
-    /// <summary>Not yet observed — the radio has never completed an identify. [protocol §1]</summary>
-    public IReadOnlyList<string> IdentifiesAs { get; } = [];
+    /// <summary>What <see cref="Protocol.Uv5rProtocol"/> reports after a successful handshake.</summary>
+    public IReadOnlyList<string> IdentifiesAs { get; } = ["UV-5R"];
+
+    /// <summary>9600-8-N-1. [uv5r-protocol.md §1]</summary>
+    public int BaudRate => 9600;
 
     /// <summary>
     /// Programming cables for this family are generic USB-serial bridges, and the same IDs
