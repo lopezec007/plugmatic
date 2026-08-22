@@ -236,10 +236,19 @@ public sealed class Uv5rCodec : IRadioCodec
 }
 
 /// <summary>
-/// CTCSS/DCS for UV-5R channel records: `0x0000` is none, a CTCSS tone is tenths of a Hz,
-/// and a DCS code is its octal digits read as a decimal number. Decoding is by membership in
-/// the two valid sets, which are disjoint — see the format doc §2.1 for why DCS is still
-/// `VERIFY`.
+/// CTCSS/DCS for UV-5R channel records.
+///
+/// The field is one u16 carrying two different things, and the ranges do not overlap:
+/// `0` is no tone, **1…104 is a one-based index into the standard DCS code table**, and a
+/// value of 670 or more is a CTCSS tone in tenths of a Hz. Because DCS is an index rather
+/// than the code itself, there is no ambiguity to resolve — 47 means D263, the 47th code,
+/// not D047.
+///
+/// That distinction was got wrong first time round: the codec read the field as the octal
+/// digits, so it decoded 47 as D047 and would have written D047 back as 47 — which the radio
+/// reads as D263. Encode and decode agreed with each other perfectly and were both wrong, the
+/// same shape of failure as the AnyTone CTCSS table. Two channels of a real codeplug
+/// (`RU-High` = D263 stored as 47, `RU-Low` = D445 stored as 71) settled it. [format §2.1]
 /// </summary>
 internal static class ToneCodec
 {
@@ -252,36 +261,53 @@ internal static class ToneCodec
         2257, 2291, 2336, 2418, 2503, 2541,
     ];
 
-    /// <summary>Standard DCS codes, written the way the radio stores them: octal digits as decimal.</summary>
-    private static readonly HashSet<int> DcsCodes =
+    /// <summary>
+    /// The standard DCS codes in their conventional order, written as their octal digits.
+    /// The radio stores a channel's DCS as this table's one-based index. Order is what makes
+    /// the mapping correct, so it must not be sorted or deduplicated.
+    /// </summary>
+    private static readonly int[] DcsCodes =
     [
-        23, 25, 26, 31, 32, 36, 43, 47, 51, 53, 54, 65, 71, 72, 73, 74, 114, 115, 116, 122,
-        125, 131, 132, 134, 143, 145, 152, 155, 156, 162, 165, 172, 174, 205, 212, 223, 225,
-        226, 243, 244, 245, 246, 251, 252, 255, 261, 263, 265, 266, 271, 274, 306, 311, 315,
-        325, 331, 332, 343, 346, 351, 356, 364, 365, 371, 411, 412, 413, 423, 431, 432, 445,
-        446, 452, 454, 455, 462, 464, 465, 466, 503, 506, 516, 523, 526, 532, 546, 565, 606,
-        612, 624, 627, 631, 632, 654, 662, 664, 703, 712, 723, 731, 732, 734, 743, 754,
+         23,  25,  26,  31,  32,  36,  43,  47,  51,  53,  54,  65,  71,  72,  73,  74,
+        114, 115, 116, 122, 125, 131, 132, 134, 143, 145, 152, 155, 156, 162, 165, 172,
+        174, 205, 212, 223, 225, 226, 243, 244, 245, 246, 251, 252, 255, 261, 263, 265,
+        266, 271, 274, 306, 311, 315, 325, 331, 332, 343, 346, 351, 356, 364, 365, 371,
+        411, 412, 413, 423, 431, 432, 445, 446, 452, 454, 455, 462, 464, 465, 466, 503,
+        506, 516, 523, 526, 532, 546, 565, 606, 612, 624, 627, 631, 632, 654, 662, 664,
+        703, 712, 723, 731, 732, 734, 743, 754,
     ];
 
     public static SelectiveCall Decode(ushort raw)
     {
         if (raw == 0) return SelectiveCall.None;
+        if (raw <= DcsCodes.Length)
+            return SelectiveCall.Dcs(Convert.ToInt32(DcsCodes[raw - 1].ToString(), 8), inverted: false);
         if (CtcssTenths.Contains(raw)) return SelectiveCall.Ctcss(raw / 10m);
-        if (DcsCodes.Contains(raw)) return SelectiveCall.Dcs(Convert.ToInt32(raw.ToString(), 8), inverted: false);
         return SelectiveCall.None;                 // unrecognised: not invented into a tone
     }
 
-    public static ushort Encode(SelectiveCall call) => call.Kind switch
+    public static ushort Encode(SelectiveCall call)
     {
-        ToneKind.Ctcss when CtcssTenths.Contains(call.Value) => (ushort)call.Value,
-        ToneKind.Ctcss => throw new Uv5rFormatException(
-            $"CTCSS {call} is not one of the radio's standard tones."),
-        ToneKind.Dcs when call.Inverted => throw new Uv5rFormatException(
-            $"Inverted DCS ({call}) has no established representation on this radio. " +
-            "[uv5r-format.md §2.1]"),
-        ToneKind.Dcs when DcsCodes.Contains(int.Parse(Convert.ToString(call.Value, 8)))
-            => (ushort)int.Parse(Convert.ToString(call.Value, 8)),
-        ToneKind.Dcs => throw new Uv5rFormatException($"DCS {call} is not a standard code."),
-        _ => 0,
-    };
+        switch (call.Kind)
+        {
+            case ToneKind.Ctcss when CtcssTenths.Contains(call.Value):
+                return (ushort)call.Value;
+            case ToneKind.Ctcss:
+                throw new Uv5rFormatException($"CTCSS {call} is not one of the radio's standard tones.");
+
+            case ToneKind.Dcs when call.Inverted:
+                throw new Uv5rFormatException(
+                    $"Inverted DCS ({call}) has no established representation on this radio. " +
+                    "[uv5r-format.md §2.1]");
+            case ToneKind.Dcs:
+            {
+                int octal = int.Parse(Convert.ToString(call.Value, 8));
+                int index = Array.IndexOf(DcsCodes, octal);
+                if (index < 0) throw new Uv5rFormatException($"DCS {call} is not a standard code.");
+                return (ushort)(index + 1);                     // one-based
+            }
+            default:
+                return 0;
+        }
+    }
 }

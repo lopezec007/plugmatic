@@ -1,5 +1,6 @@
 using Plugmatic.Core.Model;
 using Plugmatic.Radios.Uv5r.Format;
+using Uv5rLayout = Plugmatic.Radios.Uv5r.Format.Layout;
 
 namespace Plugmatic.Tests;
 
@@ -144,5 +145,73 @@ public class Uv5rCodecTests
             Name = "DMR", RxFrequency = Frequency.FromMHz(446.0m), TxFrequency = Frequency.FromMHz(446.0m),
         };
         Assert.Throws<Uv5rFormatException>(() => Codec.Encode(ir, image));
+    }
+}
+
+/// <summary>
+/// The tone field carries two things in disjoint ranges: 1…104 is a one-based index into the
+/// standard DCS table, 670+ is CTCSS in tenths of a Hz. Reading DCS as its octal digits
+/// instead decoded 47 as D047 and would have written D047 back as 47 — which the radio reads
+/// as D263. Both directions wrong, agreeing with each other. [format §2.1]
+/// </summary>
+public class Uv5rToneTests
+{
+    private static readonly Plugmatic.Radios.IRadioCodec Codec = Uv5rCodec.Instance;
+
+    /// <summary>The two data points from a real codeplug, read off the radio's own display.</summary>
+    [Theory]
+    [InlineData(47, "D263N")]
+    [InlineData(71, "D445N")]
+    [InlineData(1, "D023N")]      // first entry in the table
+    [InlineData(104, "D754N")]    // last entry
+    public void Dcs_is_a_one_based_index_into_the_standard_table(int raw, string expected)
+    {
+        var image = MakeImage(rxToneRaw: (ushort)raw);
+        var ch = (AnalogChannel)Codec.Decode(image).Channels[0];
+        Assert.Equal(expected, ch.RxTone.ToString());
+
+        // …and encodes back to the same index.
+        var written = Codec.Encode(Codec.Decode(image), image);
+        int at = Uv5rLayout.ChannelOffset(0);
+        Assert.Equal(raw, BitConverter.ToUInt16(written, at + 0x08));
+    }
+
+    [Theory]
+    [InlineData(1273, "127.3")]
+    [InlineData(670, "67.0")]
+    [InlineData(2541, "254.1")]
+    public void Ctcss_is_tenths_of_a_hz_and_never_collides_with_a_dcs_index(int raw, string expected)
+    {
+        var ch = (AnalogChannel)Codec.Decode(MakeImage((ushort)raw)).Channels[0];
+        Assert.Equal(expected, ch.RxTone.ToString());
+        Assert.True(raw > 104, "CTCSS values must sit above the DCS index range");
+    }
+
+    [Fact]
+    public void Inverted_dcs_is_refused_rather_than_guessed()
+    {
+        var image = MakeImage(0);
+        var ir = Codec.Decode(image);
+        ((AnalogChannel)ir.Channels[0]).TxTone = SelectiveCall.Parse("D023I");
+        var e = Assert.Throws<Uv5rFormatException>(() => Codec.Encode(ir, image));
+        Assert.Contains("Inverted DCS", e.Message);
+    }
+
+    /// <summary>One channel at slot 0 with a chosen RX tone; everything else erased.</summary>
+    private static byte[] MakeImage(ushort rxToneRaw)
+    {
+        var image = new byte[Uv5rLayout.ImageSize];
+        Array.Fill(image, (byte)0xFF);
+        var rec = image.AsSpan(Uv5rLayout.ChannelOffset(0), 16);
+        rec.Clear();
+        // 146.520 MHz simplex, BCD least-significant byte first
+        new byte[] { 0x00, 0x52, 0x46, 0x14 }.CopyTo(rec);
+        new byte[] { 0x00, 0x52, 0x46, 0x14 }.CopyTo(rec[4..]);
+        BitConverter.GetBytes(rxToneRaw).CopyTo(rec[0x08..]);
+        rec[0x0F] = 0x44;
+        var name = image.AsSpan(Uv5rLayout.NameOffset(0), 16);
+        name.Fill(0xFF);
+        "TONE"u8.ToArray().CopyTo(name);
+        return image;
     }
 }

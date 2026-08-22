@@ -41,20 +41,30 @@ frequency that matches its name.
 
 ### 2.1 Tones
 
-`0x0000` is no tone. Otherwise the value is **tenths of a Hz for CTCSS** — 1273 = 127.3,
-1318 = 131.8, 1413 = 141.3, 1514 = 151.4, 1622 = 162.2, 1738 = 173.8, all standard tones,
-all present in this radio. (verified: hw.)
+One u16 carrying two different things, in ranges that do not overlap:
 
-**DCS is `VERIFY`.** Two channels carry 47 and 71, far too small to be CTCSS (the lowest
-standard tone is 67.0 → 670). They are almost certainly DCS codes with the octal digits
-stored as a decimal number — `D047` and `D071` — but nothing has confirmed that against the
-radio's display, and the inverted-DCS representation is entirely unknown. Plugmatic decodes
-by membership: a value matching the standard CTCSS table is CTCSS, otherwise a valid DCS
-octal code is DCS. It never *emits* a value outside those sets.
+| Value | Meaning |
+|---|---|
+| `0` | no tone |
+| `1`…`104` | **one-based index into the standard DCS code table** — 47 is D263, the 47th code |
+| `670`…`2541` | CTCSS, tenths of a Hz — 1273 is 127.3 |
 
-This is precisely the trap the AnyTone CTCSS table fell into: encode and decode share the
-table, agree with each other perfectly, and can both be wrong. Only the radio's display
-settles it.
+(verified: hw. CTCSS from six distinct standard tones in this radio's codeplug. DCS from two
+channels read off the radio's own display: `RU-High` shows **D263** and stores 47, `RU-Low`
+shows **D445** and stores 71 — the 47th and 71st codes.)
+
+Because DCS is an *index* rather than the code itself, the two ranges cannot collide and
+there is nothing to disambiguate.
+
+**This was wrong the first time.** The field was read as the octal digits, so 47 decoded to
+D047 and D047 would have been written back as 47 — which the radio reads as D263. Encode and
+decode shared the mistake, agreed with each other perfectly, and round-tripped byte-exactly
+the whole time. Exactly the failure the AnyTone CTCSS table produced, and again only the
+radio's display could settle it. The order of `DcsCodes` is therefore load-bearing: sorting
+or deduplicating it silently changes what every DCS channel means.
+
+**Inverted DCS is still VERIFY** — nothing in this radio's codeplug uses it, so the
+representation is unknown. `Encode` refuses it rather than guess.
 
 ### 2.2 Power and bandwidth
 
@@ -104,4 +114,5 @@ The protocol additionally never writes `0x0CF0-0x0D00` or `0x0DF0-0x0E00`
 | 2026-08-22 | Receive-only = `FF FF FF FF` TX field | **verified** — CHIRP-written example, 9 bytes moved image-wide |
 | 2026-08-22 | Write framing, ladder step 4 | **verified** — probe landed and restored on an unused slot |
 | 2026-08-22 | Full generated plug written | **verified** — 110 channels, read-back matches, NOAA and 467 MHz all receive-only |
-| — | DCS representation, inverted DCS | **VERIFY** (§2.1) — no DCS channel in the generated plug exercises it |
+| 2026-08-22 | DCS is a one-based index into the standard table | **verified** — D263 stored as 47 and D445 as 71, read off the radio's display |
+| — | Inverted DCS | **VERIFY** (§2.1) — nothing in this radio uses it |
