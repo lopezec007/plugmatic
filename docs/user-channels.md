@@ -28,6 +28,7 @@ channels:
     power: high              # optional; default high (as this radio spells it)
     txEnabled: true          # optional; default true
     bandwidth: wide          # optional; wide (25 kHz, default) | narrow (12.5 kHz)
+    mode: fm                 # optional; fm (default) | am | usb | lsb | cw
     squelch: 3               # optional; 0-15, default 3
     admit: channel-free      # optional; always (default) | channel-free | tone
     radios: [all]            # required. "all", or a list of models
@@ -85,7 +86,7 @@ Ordering, on a radio **with** zones:
 
 | | |
 |---|---|
-| Zone order | zones made only of your channels, then GMRS, then towns A-Z, then NOAA |
+| Zone order | your zones, then Ham Calling, then GMRS, then towns A-Z, then NOAA |
 | Within a zone of your own | the order you wrote them in |
 | Within GMRS / NOAA | your channels first, then service order (GMRS 1..22, WX1..WX7) |
 | Within a town zone | alphabetical, your channels taking their place in it |
@@ -95,7 +96,7 @@ grouping is expressed by position instead:
 
 | | |
 |---|---|
-| Memory order | yours (file order), then GMRS (1..22), then everything else A-Z, then NOAA |
+| Memory order | yours (file order), Ham Calling, GMRS (1..22), everything else A-Z, NOAA |
 
 Your channels lead the list there whichever zone they asked for: where memory position is the
 only handle you have on a channel, "mine are the low numbers" is worth more than filing one
@@ -106,8 +107,11 @@ the zone list and memory position is not visible.
 repeater list, the budget truncates distant repeaters; your channels and the fixed GMRS and
 NOAA sets are reserved first.
 
-**Your name wins a collision.** If you define `GMRS 5`, the standard GMRS 5 is not generated
-and a note says so. Nothing is silently renamed or silently dropped.
+**Your channel wins a collision** — by name *or* by being the same channel. If you define
+`GMRS 5`, the standard GMRS 5 is not generated. If you define `Home Simplex` on 146.520, the
+standard `2m FM Call` is not generated either, because under a different name it is still the
+same channel and two entries you cannot tell apart is the wrong answer. A note says which,
+and why. Nothing is silently renamed or silently dropped.
 
 **Talkgroups de-duplicate by ID.** If your channel names talkgroup 3108 "CO Statewide" and
 the profile already has 3108 as "Colorado", the existing contact is used and you are told —
@@ -135,6 +139,7 @@ Per radio, for each radio the channel targets:
 - `rx` or `tx` outside that radio's range, with the ranges named
 - a name too wide for the display, telling you the limit — never a silent truncation
 - a `power` step the radio does not have (`turbo` on a three-step radio)
+- a `mode` the radio does not have (`usb` on an FM-only handheld)
 - a DMR channel on an analog-only radio
 - a missing `zone` on a radio where zones are how a channel is reached
 - an inverted DCS code on a radio whose format has no way to hold one

@@ -11,6 +11,15 @@ public enum TxPermit { Allowed, Inhibited }
 /// </summary>
 public enum PowerLevel { Low, Medium, High, Turbo }
 public enum CallType { Private, Group, All }
+
+/// <summary>
+/// Modulation. Almost every channel plugmatic has ever generated is FM (wide or narrow, set
+/// by <see cref="AnalogChannel.WideBandwidth"/>), but the HF and weak-signal VHF/UHF calling
+/// frequencies are not: 14.285 is USB and 10.106 is CW. Programming one of those as FM would
+/// put a wideband FM signal into a weak-signal segment, so the mode is modelled and a radio
+/// that cannot do it simply does not get the channel. [spec §6.3.7]
+/// </summary>
+public enum EmissionMode { Fm, Am, Usb, Lsb, Cw }
 public enum TimeSlot { TS1 = 1, TS2 = 2 }
 public enum AdmitCriterion { Always, ChannelFree, ToneOrColorCode }
 
@@ -94,7 +103,10 @@ public abstract class Channel
 
 public sealed class AnalogChannel : Channel
 {
-    public bool WideBandwidth { get; set; } = true;   // true = 25 kHz
+    public bool WideBandwidth { get; set; } = true;   // true = 25 kHz (FM only)
+    /// <summary>Modulation; FM unless stated. Decoders leave this at FM — no format we
+    /// support today stores anything else, so a round trip is unaffected.</summary>
+    public EmissionMode Mode { get; set; } = EmissionMode.Fm;
     public SelectiveCall RxTone { get; set; } = SelectiveCall.None;
     public SelectiveCall TxTone { get; set; } = SelectiveCall.None;
     public AdmitCriterion Admit { get; set; } = AdmitCriterion.Always;

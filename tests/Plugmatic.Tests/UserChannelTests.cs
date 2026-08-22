@@ -719,7 +719,8 @@ public class UserChannelMergeTests
 
         var order = plug.Zones.Select(z => z.Name).ToList();
         Assert.Equal("Personal", order[0]);
-        Assert.Equal("GMRS", order[1]);
+        Assert.Equal("Ham Calling", order[1]);
+        Assert.Equal("GMRS", order[2]);
         Assert.True(order.IndexOf("Personal") < order.IndexOf("Fort Collins"));
         Assert.Equal("NOAA WX", order[^1]);
     }
@@ -942,15 +943,16 @@ public class ChannelOrderingTests
         """;
 
     [Fact]
-    public void On_a_zoned_radio_your_zones_come_first_then_GMRS_then_towns_then_NOAA()
+    public void On_a_zoned_radio_your_zones_come_first_then_calling_GMRS_towns_NOAA()
     {
         var order = Build(Dm32, TwoZones).Codeplug.Zones.Select(z => z.Name).ToList();
 
         Assert.Equal("Work", order[0]);
-        Assert.Equal("GMRS", order[1]);
+        Assert.Equal("Ham Calling", order[1]);
+        Assert.Equal("GMRS", order[2]);
         Assert.Equal("NOAA WX", order[^1]);
         // Towns fill the middle, alphabetically.
-        var towns = order[2..^1];
+        var towns = order[3..^1];
         Assert.Equal(towns.OrderBy(t => t, StringComparer.OrdinalIgnoreCase), towns);
         Assert.Contains("Aspen", towns);
         Assert.Contains("Yuma", towns);
@@ -968,18 +970,23 @@ public class ChannelOrderingTests
         Assert.Equal("Mine A", names[0]);
         Assert.Equal("Mine B", names[1]);
 
-        // 2. GMRS, in service order rather than alphabetical (GMRS 2 before GMRS 10).
-        Assert.Equal("GMRS 1", names[2]);
-        Assert.Equal("GMRS 2", names[3]);
+        // 2. The calling frequencies this radio can reach, low band to high.
+        Assert.Equal("2MFM", names[2]);             // 146.520, under its narrow-display name
+        Assert.Equal("70CMFM", names[3]);           // 446.000
+        Assert.True(names.IndexOf("2MFM") < names.IndexOf("GMRS 1"));
+
+        // 3. GMRS, in service order rather than alphabetical (GMRS 2 before GMRS 10).
+        Assert.Equal("GMRS 1", names[4]);
+        Assert.Equal("GMRS 2", names[5]);
         Assert.True(names.IndexOf("GMRS 2") < names.IndexOf("GMRS 10"));
         int lastGmrs = names.IndexOf("GMRS 22");
 
-        // 3. Everything else, A-Z — and after every GMRS channel.
+        // 4. Everything else, A-Z — and after every GMRS channel.
         int aa = names.IndexOf("AA0AAA"), zz = names.IndexOf("ZZ9TOP");
         Assert.True(lastGmrs < aa, "generated channels must follow GMRS");
         Assert.True(aa < zz, "generated channels must be alphabetical, not distance-ordered");
 
-        // 4. NOAA last, in service order.
+        // 5. NOAA last, in service order.
         Assert.Equal(["WX1", "WX2", "WX3", "WX4", "WX5", "WX6", "WX7"], names[^7..]);
     }
 
@@ -999,7 +1006,8 @@ public class ChannelOrderingTests
         var names = plug.Channels.Select(c => c.Name).ToList();
 
         Assert.Equal("WORK5", names[0]);
-        Assert.Equal("GMRS 1", names[1]);
+        Assert.Equal("2MFM", names[1]);             // the calling block still comes next
+        Assert.True(names.IndexOf("WORK5") < names.IndexOf("GMRS 1"));
     }
 
     [Fact]
@@ -1015,10 +1023,249 @@ public class ChannelOrderingTests
     public void The_ordering_holds_with_no_user_channels_at_all()
     {
         var names = Build(Uv5r).Codeplug.Channels.Select(c => c.Name).ToList();
-        Assert.Equal("GMRS 1", names[0]);
+        Assert.Equal("2MFM", names[0]);
+        Assert.Equal("70CMFM", names[1]);
+        Assert.Equal("GMRS 1", names[2]);
         int lastGmrs = names.IndexOf("GMRS 22");
         Assert.True(lastGmrs < names.IndexOf("AA0AAA"));
         Assert.True(names.IndexOf("AA0AAA") < names.IndexOf("ZZ9TOP"));
         Assert.Equal(["WX1", "WX2", "WX3", "WX4", "WX5", "WX6", "WX7"], names[^7..]);
+    }
+}
+
+/// <summary>The standard calling-frequency table and how each radio takes from it. [spec §6.3.7]</summary>
+public class HamCallingTests
+{
+    private static readonly RadioCapabilities Dm32 = Dm32uvCodec.Instance.Capabilities;
+    private static readonly RadioCapabilities Uv5r = Uv5rCodec.Instance.Capabilities;
+
+    /// <summary>A hypothetical all-mode HF/VHF/UHF radio, to prove the table is reachable.</summary>
+    private static readonly RadioCapabilities AllMode = Dm32 with
+    {
+        Model = "allmode",
+        TxBands =
+        [
+            new BandRange(Frequency.FromMHz(1.8m), Frequency.FromMHz(54m)),
+            new BandRange(Frequency.FromMHz(144m), Frequency.FromMHz(148m)),
+            new BandRange(Frequency.FromMHz(222m), Frequency.FromMHz(225m)),
+            new BandRange(Frequency.FromMHz(420m), Frequency.FromMHz(450m)),
+            new BandRange(Frequency.FromMHz(902m), Frequency.FromMHz(928m)),
+            new BandRange(Frequency.FromMHz(1240m), Frequency.FromMHz(1300m)),
+        ],
+    }
+    with
+    {
+        Modes = [EmissionMode.Fm, EmissionMode.Am, EmissionMode.Usb, EmissionMode.Lsb, EmissionMode.Cw],
+    };
+
+    private static BuildResult Build(RadioCapabilities caps, bool gmrs = true)
+    {
+        var builder = new CodeplugBuilder(caps, new GeneralSettings { RadioId = 3217632, Callsign = "TEST" });
+        var profile = BuildProfile.ColoradoDefault();
+        profile.DigitalHam = false;
+        profile.Gmrs = gmrs;          // a ham all-mode rig has no business on 462 MHz
+        return builder.Build([], profile, new GmrsPolicy(true, "2026-08-01T00:00:00Z"));
+    }
+
+    [Fact]
+    public void The_table_is_internally_consistent()
+    {
+        var all = HamCallingFrequencies.All;
+        Assert.Equal(all.Length, all.Select(f => f.MHz).Distinct().Count());
+        Assert.Equal(all.Length, all.Select(f => f.Name).Distinct().Count());
+        Assert.Equal(all.Length, all.Select(f => f.ShortName).Distinct().Count());
+        // Names have to survive the narrowest display this project supports.
+        Assert.All(all, f => Assert.True(f.ShortName.Length <= 7, $"{f.ShortName} is too wide"));
+        Assert.All(all, f => Assert.True(f.Name.Length <= 16, $"{f.Name} is too wide"));
+        // Listed low to high, the order a band plan reads in.
+        Assert.Equal(all.Select(f => f.MHz).OrderBy(m => m), all.Select(f => f.MHz));
+    }
+
+    [Fact]
+    public void Every_band_group_the_user_named_is_represented()
+    {
+        var bands = HamCallingFrequencies.All.Select(f => f.Band).Distinct().ToList();
+        // HF, 160m through 10m
+        foreach (var b in new[] { "160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m" })
+            Assert.Contains(b, bands);
+        Assert.Contains("6m", bands);       // VHF
+        Assert.Contains("2m", bands);
+        Assert.Contains("1.25m", bands);
+        Assert.Contains("70cm", bands);     // UHF
+        Assert.Contains("33cm", bands);
+        Assert.Contains("23cm", bands);
+    }
+
+    [Fact]
+    public void Mode_follows_the_band_plan_rather_than_defaulting_to_FM()
+    {
+        var byFreq = HamCallingFrequencies.All.ToDictionary(f => f.MHz);
+        Assert.Equal(EmissionMode.Lsb, byFreq[3.985m].Mode);    // below 10 MHz phone is LSB
+        Assert.Equal(EmissionMode.Usb, byFreq[14.285m].Mode);   // above it, USB
+        Assert.Equal(EmissionMode.Cw, byFreq[10.106m].Mode);    // 30m is CW/data only
+        Assert.Equal(EmissionMode.Usb, byFreq[144.200m].Mode);  // 2m weak-signal calling
+        Assert.Equal(EmissionMode.Fm, byFreq[146.520m].Mode);   // 2m FM calling
+    }
+
+    [Fact]
+    public void An_FM_only_VHF_UHF_handheld_takes_exactly_the_two_it_can_use()
+    {
+        var plug = Build(Uv5r).Codeplug;
+        var calling = HamCallingFrequencies.For(Uv5r).ToList();
+
+        Assert.Equal([146.520m, 446.000m], calling.Select(f => f.MHz));
+        // 144.200 and 432.100 are in band but are USB — programming them as FM would put a
+        // wideband FM signal into a weak-signal segment, so they are not generated at all.
+        Assert.DoesNotContain(plug.Channels, c => c.RxFrequency == Frequency.FromMHz(144.200m));
+        Assert.DoesNotContain(plug.Channels, c => c.RxFrequency == Frequency.FromMHz(432.100m));
+        Assert.Contains(plug.Channels, c => c.RxFrequency == Frequency.FromMHz(146.520m));
+    }
+
+    [Fact]
+    public void An_all_mode_radio_takes_the_whole_table()
+    {
+        var plug = Build(AllMode, gmrs: false).Codeplug;
+        foreach (var f in HamCallingFrequencies.All)
+            Assert.Contains(plug.Channels, c => c.RxFrequency == Frequency.FromMHz(f.MHz));
+
+        var zone = plug.Zones.Single(z => z.Name == HamCallingFrequencies.ZoneName);
+        Assert.Equal(HamCallingFrequencies.All.Length, zone.ChannelNames.Count);
+        Assert.Empty(CodeplugValidator.Validate(plug, AllMode));
+    }
+
+    [Fact]
+    public void SSB_and_CW_channels_are_not_marked_as_wideband_FM()
+    {
+        var plug = Build(AllMode, gmrs: false).Codeplug;
+        var ssb = (AnalogChannel)plug.Channels.Single(c => c.RxFrequency == Frequency.FromMHz(14.285m));
+        Assert.Equal(EmissionMode.Usb, ssb.Mode);
+        Assert.False(ssb.WideBandwidth);       // 25 kHz is an FM notion and would be a lie here
+
+        var fm = (AnalogChannel)plug.Channels.Single(c => c.RxFrequency == Frequency.FromMHz(146.520m));
+        Assert.Equal(EmissionMode.Fm, fm.Mode);
+        Assert.True(fm.WideBandwidth);
+    }
+
+    [Fact]
+    public void The_calling_channels_go_in_their_own_zone_ahead_of_GMRS()
+    {
+        var order = Build(Dm32).Codeplug.Zones.Select(z => z.Name).ToList();
+        Assert.Equal(HamCallingFrequencies.ZoneName, order[0]);   // no user zones in this build
+        Assert.Equal("GMRS", order[1]);
+    }
+
+    [Fact]
+    public void The_profile_can_turn_them_off()
+    {
+        var builder = new CodeplugBuilder(Dm32, new GeneralSettings());
+        var profile = BuildProfile.ColoradoDefault();
+        profile.HamCalling = false;
+        var plug = builder.Build([], profile, new GmrsPolicy(true, "2026-08-01T00:00:00Z")).Codeplug;
+
+        Assert.DoesNotContain(plug.Zones, z => z.Name == HamCallingFrequencies.ZoneName);
+        Assert.DoesNotContain(plug.Channels, c => c.RxFrequency == Frequency.FromMHz(146.520m));
+    }
+
+    [Fact]
+    public void The_build_says_how_many_it_could_not_program_and_why()
+    {
+        var notes = Build(Uv5r).Notes;
+        int total = HamCallingFrequencies.All.Length;
+        // The counts have to account for the whole table, not just the part that made it.
+        Assert.Contains(notes, n => n.Contains($"Ham calling frequencies: 2 of {total} programmed")
+                                 && n.Contains($"{total - 2} need a band or mode")
+                                 && n.Contains("it does FM on 136-174, 400-520 MHz"));
+    }
+
+    [Fact]
+    public void Your_own_channel_on_a_calling_frequency_replaces_the_standard_one()
+    {
+        // 146.520 is both the 2m calling frequency and the first thing anyone puts in a
+        // channel file. Under a *different* name it is still the same channel, and two
+        // entries the operator cannot tell apart is the wrong answer.
+        var set = UserChannelSet.LoadText("""
+            channels:
+              - name: Home Simplex
+                rx: 146.520
+                radios: [all]
+                zone: Personal
+            """, ["dm32uv"], "test.yaml");
+        var builder = new CodeplugBuilder(Dm32, new GeneralSettings());
+        var result = builder.Build([], BuildProfile.ColoradoDefault(),
+                                   new GmrsPolicy(true, "2026-08-01T00:00:00Z"), set);
+
+        Assert.Single(result.Codeplug.Channels, c => c.RxFrequency == Frequency.FromMHz(146.520m));
+        Assert.Contains(result.Codeplug.Channels, c => c.Name == "Home Simplex");
+        Assert.Contains(result.Notes, n => n.Contains("already has 146.520000 MHz"));
+        Assert.Empty(CodeplugValidator.Validate(result.Codeplug, Dm32));
+    }
+
+    [Fact]
+    public void A_user_channel_may_ask_for_a_mode_and_is_refused_where_the_radio_lacks_it()
+    {
+        var set = UserChannelSet.LoadText("""
+            channels:
+              - name: 20m SSB
+                rx: 14.285
+                mode: usb
+                radios: [dm32uv]
+                zone: HF
+            """, ["dm32uv"], "test.yaml");
+        Assert.Equal(EmissionMode.Usb, set.Channels.Single().Mode);
+
+        var errors = set.Validate(Dm32);
+        Assert.Contains(errors, e => e.Contains("mode USB is not something this radio can do (FM)"));
+    }
+}
+
+/// <summary>Where a user channel and a standard one land on the same frequency.</summary>
+public class StandardChannelOverlapTests
+{
+    private static readonly RadioCapabilities Dm32 = Dm32uvCodec.Instance.Capabilities;
+
+    private static BuildResult Build(string yaml)
+    {
+        var set = UserChannelSet.LoadText(yaml, ["dm32uv"], "test.yaml");
+        Assert.Empty(set.Validate(Dm32));
+        return new CodeplugBuilder(Dm32, new GeneralSettings())
+            .Build([], BuildProfile.ColoradoDefault(), new GmrsPolicy(true, "2026-08-01T00:00:00Z"), set);
+    }
+
+    [Fact]
+    public void Same_frequency_and_same_settings_means_yours_replaces_the_standard_one()
+    {
+        var result = Build("""
+            channels:
+              - name: Home Simplex
+                rx: 146.520
+                radios: [dm32uv]
+                zone: Personal
+            """);
+        Assert.Single(result.Codeplug.Channels, c => c.RxFrequency == Frequency.FromMHz(146.520m));
+        Assert.Contains(result.Notes, n => n.Contains("Standard 2m FM Call not generated"));
+    }
+
+    [Fact]
+    public void Same_frequency_but_a_different_tone_means_two_real_channels_and_a_note()
+    {
+        // 446.000 with a CTCSS tone and 446.000 without are not the same channel — one opens
+        // a tone-squelched group, the other is the national calling frequency. Both are kept.
+        var result = Build("""
+            channels:
+              - name: Club Simplex
+                rx: 446.000
+                txTone: "100.0"
+                radios: [dm32uv]
+                zone: Personal
+            """);
+
+        var both = result.Codeplug.Channels
+            .Where(c => c.RxFrequency == Frequency.FromMHz(446.000m)).ToList();
+        Assert.Equal(2, both.Count);
+        Assert.Contains(both, c => c.Name == "Club Simplex");
+        Assert.Contains(both, c => c.Name == "70cm FM Call");
+        Assert.Contains(result.Notes, n =>
+            n.Contains("70cm FM Call") && n.Contains("'Club Simplex'") && n.Contains("both are programmed"));
+        Assert.Empty(CodeplugValidator.Validate(result.Codeplug, Dm32));
     }
 }

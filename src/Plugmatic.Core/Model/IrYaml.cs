@@ -75,6 +75,7 @@ public static class IrYaml
         public string? ScanListName { get; set; }
         // analog
         public bool? WideBandwidth { get; set; }
+        public EmissionMode? Mode { get; set; }
         public SelectiveCall? RxTone { get; set; }
         public SelectiveCall? TxTone { get; set; }
         // digital
@@ -97,6 +98,7 @@ public static class IrYaml
                 case AnalogChannel a:
                     y.Kind = "analog";
                     y.WideBandwidth = a.WideBandwidth;
+                    y.Mode = a.Mode;
                     y.RxTone = a.RxTone; y.TxTone = a.TxTone; y.Admit = a.Admit;
                     break;
                 case DigitalChannel d:
@@ -124,6 +126,7 @@ public static class IrYaml
                 "analog" => new AnalogChannel
                 {
                     WideBandwidth = WideBandwidth ?? true,
+                    Mode = Mode ?? EmissionMode.Fm,
                     RxTone = RxTone ?? SelectiveCall.None,
                     TxTone = TxTone ?? SelectiveCall.None,
                     Admit = Admit ?? AdmitCriterion.Always,

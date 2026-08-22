@@ -95,4 +95,17 @@ public sealed record RadioCapabilities(
 
     /// <summary>True when the radio has no zone concept at all (`MaxZones` of 0).</summary>
     public bool HasZones => MaxZones > 0;
+
+    /// <summary>
+    /// Modulations this radio can be programmed for. FM only by default, which is what every
+    /// radio supported so far actually does — an HF or all-mode radio declares more. A
+    /// standard channel whose mode is not here is not generated for this radio rather than
+    /// being quietly turned into an FM channel on a weak-signal frequency.
+    /// </summary>
+    public IReadOnlyList<EmissionMode> Modes { get; init; } = [EmissionMode.Fm];
+
+    public bool SupportsMode(EmissionMode mode) => Modes.Contains(mode);
+
+    /// <summary>Can this radio be programmed to transmit here, in this mode, at all?</summary>
+    public bool CanTransmit(Frequency f, EmissionMode mode) => InBand(f) && SupportsMode(mode);
 }

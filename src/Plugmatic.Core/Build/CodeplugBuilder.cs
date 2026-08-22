@@ -50,6 +50,13 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         var zones = new Dictionary<string, Zone>(StringComparer.OrdinalIgnoreCase);
         // Names of channels that came from the operator's own file, not from a provider.
         var userNames = new HashSet<string>(StringComparer.Ordinal);
+        // ...and what those channels *are*, so a standard channel the operator has already
+        // defined under their own name is not generated a second time beside it. 146.520 is
+        // both the 2m calling frequency and the first thing anyone puts in a channel file.
+        var userSignatures = new HashSet<(ulong, ulong, string, string)>();
+        // Frequency alone, for the near-miss: same frequency, different tone. Those are
+        // genuinely two channels and both are kept — but it is worth saying out loud.
+        var userFrequencies = new Dictionary<(ulong, ulong), string>();
         // Which repeater produced each channel. Used when a zone has to be split: a radio
         // with small zones should still never cut one repeater's channels across two of them.
         var sourceOf = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -113,6 +120,8 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 continue;
             }
             userNames.Add(ch.Name);
+            userSignatures.Add(CodeplugValidator.DuplicateKey(ch));
+            userFrequencies.TryAdd((ch.RxFrequency.Hz, ch.TxFrequency.Hz), ch.Name);
             plug.Channels.Add(ch);
             if (uc.Zone is { } zoneName)
                 GetZone(zones, zoneName, caps.MaxNameLength).ChannelNames.Add(ch.Name);
@@ -132,7 +141,8 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // so the budget below is a ceiling on the running total rather than on repeaters alone.
         int budget = Math.Min(caps.MaxChannels, profile.MaxChannels);
         int fixedChannels = (profile.Gmrs ? Gmrs462Interstitial.Length + Gmrs467Interstitial.Length + GmrsMain.Length : 0)
-                          + (profile.Noaa ? NoaaChannels.Length : 0);
+                          + (profile.Noaa ? NoaaChannels.Length : 0)
+                          + (profile.HamCalling ? HamCallingFrequencies.For(caps).Count() : 0);
         int repeaterBudget = Math.Max(0, budget - fixedChannels);
         bool RepeaterRoom() => plug.Channels.Count < repeaterBudget;
 
@@ -194,6 +204,43 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 }
             }
 
+        // ---- ham calling frequencies (§6.3.7) ----
+        // The frequencies you call on when there is no repeater. Every radio gets the ones it
+        // can reach in the mode the band plan calls for, so a VHF/UHF FM handheld takes two of
+        // them and an all-mode HF rig takes most of the table.
+        if (profile.HamCalling)
+        {
+            var callZone = GetZone(zones, HamCallingFrequencies.ZoneName, caps.MaxNameLength);
+            int unreachable = 0, yours = 0;
+            foreach (var f in HamCallingFrequencies.All)
+            {
+                if (!caps.CanTransmit(Frequency.FromMHz(f.MHz), f.Mode)) { unreachable++; continue; }
+                var name = HamCallingFrequencies.NameFor(f, caps.MaxNameLength);
+                var ch = new AnalogChannel
+                {
+                    Name = name,
+                    RxFrequency = Frequency.FromMHz(f.MHz),
+                    TxFrequency = Frequency.FromMHz(f.MHz),
+                    Power = caps.NearestPower(PowerLevel.High),
+                    Mode = f.Mode,
+                    // Bandwidth is an FM notion; leaving a 25 kHz flag on an SSB or CW
+                    // channel would claim something about it that is not true.
+                    WideBandwidth = f.Mode == EmissionMode.Fm,
+                };
+                if (ShadowedByUser(name, ch, names, userSignatures, userFrequencies, notes)) { yours++; continue; }
+                names.Add(name);
+                plug.Channels.Add(ch);
+                callZone.ChannelNames.Add(name);
+            }
+            // The three counts add up to the table, so the note can be read as an account of
+            // every entry rather than a number to take on trust.
+            notes.Add($"Ham calling frequencies: {callZone.ChannelNames.Count} of " +
+                      $"{HamCallingFrequencies.All.Length} programmed; {unreachable} need a band or " +
+                      $"mode this radio does not have (it does " +
+                      $"{string.Join("/", caps.Modes).ToUpperInvariant()} on {caps.TxBandSummary})" +
+                      (yours > 0 ? $"; {yours} already in your own channel file." : "."));
+        }
+
         // ---- GMRS (D8/D9, I5 by construction) ----
         if (profile.Gmrs)
         {
@@ -201,15 +248,15 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             foreach (var (num, mhz) in Gmrs462Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    caps.NearestPower(PowerLevel.Medium), wide: true, caps.MaxNameLength, notes);     // 5 W ERP class: never High
+                    caps.NearestPower(PowerLevel.Medium), wide: true, caps.MaxNameLength, userSignatures, userFrequencies, notes);     // 5 W ERP class: never High
             foreach (var (num, mhz) in Gmrs467Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    caps.PowerNearestWatts(Gmrs467Watts), wide: false, caps.MaxNameLength, notes);   // narrow 12.5 kHz
+                    caps.PowerNearestWatts(Gmrs467Watts), wide: false, caps.MaxNameLength, userSignatures, userFrequencies, notes);   // narrow 12.5 kHz
             foreach (var (num, mhz) in GmrsMain)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    caps.NearestPower(PowerLevel.High), wide: true, caps.MaxNameLength, notes);       // 50 W class -> radio max
+                    caps.NearestPower(PowerLevel.High), wide: true, caps.MaxNameLength, userSignatures, userFrequencies, notes);       // 50 W class -> radio max
 
             var gmrsRepeaters = ordered.Where(r => r.Service == RepeaterService.Gmrs).ToList();
             // Two GMRS repeaters on the same channel with the same uplink tone are the same
@@ -266,12 +313,6 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 // all seven onto one name — drop the prefix instead of the number.
                 string wx = Fit(name, caps.MaxNameLength);
                 if (wx != name) wx = Fit(name.Replace("NOAA ", ""), caps.MaxNameLength);
-                if (names.Contains(wx))
-                {
-                    notes.Add($"Standard {wx} not generated: your own channel file defines a " +
-                              "channel by that name, and it takes precedence.");
-                    continue;
-                }
                 var ch = new AnalogChannel
                 {
                     Name = wx,
@@ -281,6 +322,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     Power = caps.NearestPower(PowerLevel.Low),
                     WideBandwidth = true,                      // NOAA deviation is wide-FM (user-verified on air)
                 };
+                if (ShadowedByUser(wx, ch, names, userSignatures, userFrequencies, notes)) continue;
                 names.Add(ch.Name);
                 plug.Channels.Add(ch);
                 wxZone.ChannelNames.Add(ch.Name);
@@ -303,14 +345,17 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 plug.Zones.Add(part);
         }
 
-        // ---- zone order: your own zones, GMRS, places A-Z, NOAA last ----
-        // A zone made entirely of your own channels comes first, ahead of GMRS: "Work" and
-        // "Family" are the things you reach for, not places you happen to be driving through.
+        // ---- zone order: your zones, ham calling, GMRS, places A-Z, NOAA last ----
+        // A zone made entirely of your own channels comes first: "Work" and "Family" are the
+        // things you reach for, not places you happen to be driving through. The calling
+        // frequencies follow, ahead of GMRS — they are the ham fallback when no repeater
+        // answers, and this is a ham-first tool.
         int Rank(Zone z) =>
-            z.Name.StartsWith("GMRS", StringComparison.Ordinal) ? 1
-            : z.Name.StartsWith(CodeplugValidator.NoaaZoneName, StringComparison.Ordinal) ? 3
+            z.Name.StartsWith(HamCallingFrequencies.ZoneName, StringComparison.Ordinal) ? 1
+            : z.Name.StartsWith("GMRS", StringComparison.Ordinal) ? 2
+            : z.Name.StartsWith(CodeplugValidator.NoaaZoneName, StringComparison.Ordinal) ? 4
             : z.ChannelNames.All(userNames.Contains) ? 0
-            : 2;
+            : 3;
         plug.Zones.Sort((a, b) =>
         {
             int byRank = Rank(a).CompareTo(Rank(b));
@@ -324,7 +369,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // and a user channel merged into one takes its place in that order. GMRS and NOAA keep
         // service order (GMRS 1..22, WX1..WX7), with anything of yours ahead of it because
         // your channels occupy the low memory slots; a zone of your own keeps file order.
-        foreach (var zone in plug.Zones.Where(z => Rank(z) == 2))
+        foreach (var zone in plug.Zones.Where(z => Rank(z) == 3))
             zone.ChannelNames.Sort((a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
 
         // ---- memory order on a radio with no zones ----
@@ -369,7 +414,11 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // 1. Yours, in file order.
         Take(plug.Channels.Where(c => userNames.Contains(c.Name)).Select(c => c.Name));
 
-        // 2. GMRS, in service order (1..22, then any GMRS repeaters) — the order the zone
+        // 2. The calling frequencies, low band to high — the order a band plan lists them.
+        if (zones.TryGetValue(HamCallingFrequencies.ZoneName, out var callZone))
+            Take(callZone.ChannelNames);
+
+        // 3. GMRS, in service order (1..22, then any GMRS repeaters) — the order the zone
         //    was built in, which is the order anyone reads those channels in.
         if (zones.TryGetValue("GMRS", out var gmrsZone)) Take(gmrsZone.ChannelNames);
 
@@ -380,13 +429,13 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             : [];
         foreach (var name in noaa) placed.Add(name);
 
-        // 3. Everything else generated, alphabetically.
+        // 4. Everything else generated, alphabetically.
         Take(plug.Channels.Select(c => c.Name)
                           .Where(n => !placed.Contains(n) && !noaa.Contains(n))
                           .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
                           .ToList());
 
-        // 4. NOAA last, in service order.
+        // 5. NOAA last, in service order.
         placed.ExceptWith(noaa);
         Take(noaa);
 
@@ -628,21 +677,46 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
 
 
     /// <summary>
+    /// True when the operator's own file already covers this standard channel — by name, or
+    /// by being the same channel under a different name. Theirs wins either way, and ours is
+    /// dropped with a note rather than appearing beside it as a near-duplicate.
+    /// </summary>
+    private static bool ShadowedByUser(
+        string name, Channel candidate, HashSet<string> names,
+        HashSet<(ulong, ulong, string, string)> userSignatures,
+        Dictionary<(ulong, ulong), string> userFrequencies, List<string>? notes)
+    {
+        if (names.Contains(name))
+        {
+            notes?.Add($"Standard {name} not generated: your own channel file defines a channel " +
+                       "by that name, and it takes precedence.");
+            return true;
+        }
+        if (userSignatures.Contains(CodeplugValidator.DuplicateKey(candidate)))
+        {
+            notes?.Add($"Standard {name} not generated: your own channel file already has " +
+                       $"{candidate.RxFrequency} MHz with the same settings under another name.");
+            return true;
+        }
+        // Same frequency, different tone or mode: two real channels, both kept. Worth a note
+        // because two entries on one frequency looks like a mistake until you know why.
+        if (userFrequencies.TryGetValue((candidate.RxFrequency.Hz, candidate.TxFrequency.Hz), out var yours))
+            notes?.Add($"{name} and your own '{yours}' are both on {candidate.RxFrequency} MHz " +
+                       "with different settings; both are programmed.");
+        return false;
+    }
+
+    /// <summary>
     /// Add one fixed-frequency GMRS channel. Returns false when the operator already defined
     /// a channel by that name: theirs wins, and ours is dropped with a note rather than
     /// appearing beside it as "GMRS 5~2".
     /// </summary>
     private static bool AddGmrs(Codeplug plug, Zone zone, HashSet<string> names, string name,
         decimal rxMHz, decimal txMHz, TxPermit permit, PowerLevel power, bool wide, int nameWidth,
-        List<string>? notes = null)
+        HashSet<(ulong, ulong, string, string)> userSignatures,
+        Dictionary<(ulong, ulong), string> userFrequencies, List<string>? notes = null)
     {
         name = Fit(name, nameWidth);
-        if (names.Contains(name))
-        {
-            notes?.Add($"Standard {name} not generated: your own channel file defines a channel " +
-                       "by that name, and it takes precedence.");
-            return false;
-        }
         var ch = new AnalogChannel
         {
             Name = name,
@@ -652,6 +726,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             Power = power,
             WideBandwidth = wide,
         };
+        if (ShadowedByUser(name, ch, names, userSignatures, userFrequencies, notes)) return false;
         names.Add(name);
         plug.Channels.Add(ch);
         zone.ChannelNames.Add(ch.Name);

@@ -44,6 +44,7 @@ public sealed record ResolvedUserChannel
     public PowerLevel? Power { get; init; }
     public bool TxEnabled { get; init; } = true;
     public bool WideBandwidth { get; init; } = true;
+    public EmissionMode Mode { get; init; } = EmissionMode.Fm;
     public int Squelch { get; init; } = 3;
     public AdmitCriterion? Admit { get; init; }
     public string? Zone { get; init; }
@@ -307,6 +308,8 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
 
             if (s.Bandwidth is not null)
                 Err("'bandwidth' does not apply to a DMR channel (DMR is always 12.5 kHz)");
+            if (s.Mode is not null)
+                Err("'mode' does not apply to a DMR channel — DMR is its own modulation");
             if (s.Tone is not null || s.RxTone is not null || s.TxTone is not null)
                 Err("CTCSS/DCS tones do not apply to a DMR channel — " +
                     "use 'dmr.colorCode' instead, which is what squelches a digital channel");
@@ -329,6 +332,25 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
                 case "wide" or "25": wide = true; break;
                 case "narrow" or "12.5": wide = false; break;
                 default: Err($"'bandwidth' '{s.Bandwidth}' is not wide (25 kHz) or narrow (12.5 kHz)"); break;
+            }
+        }
+
+        var mode = EmissionMode.Fm;
+        if (!string.IsNullOrWhiteSpace(s.Mode))
+        {
+            mode = s.Mode.Trim().ToLowerInvariant() switch
+            {
+                "fm" or "nfm" => EmissionMode.Fm,
+                "am" => EmissionMode.Am,
+                "usb" or "ssb" => EmissionMode.Usb,   // "ssb" above 10 MHz conventionally means USB
+                "lsb" => EmissionMode.Lsb,
+                "cw" => EmissionMode.Cw,
+                _ => Unknown(),
+            };
+            EmissionMode Unknown()
+            {
+                Err($"'mode' '{s.Mode}' is not one of: fm, am, usb, lsb, cw");
+                return EmissionMode.Fm;
             }
         }
 
@@ -376,6 +398,7 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
             Power = power,
             TxEnabled = s.TxEnabled ?? true,
             WideBandwidth = wide,
+            Mode = mode,
             Squelch = squelch,
             Admit = admit,
             Zone = string.IsNullOrWhiteSpace(s.Zone) ? null : s.Zone.Trim(),
@@ -550,6 +573,10 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
                 Err($"power '{p.ToString().ToLowerInvariant()}' is not a step this radio has " +
                     $"({string.Join(", ", caps.PowerLevels.Select(l => l.ToString().ToLowerInvariant()))})");
 
+            if (!c.IsDigital && !caps.SupportsMode(c.Mode))
+                Err($"mode {c.Mode.ToString().ToUpperInvariant()} is not something this radio " +
+                    $"can do ({string.Join("/", caps.Modes).ToUpperInvariant()})");
+
             if (c.IsDigital && !caps.SupportsDigital)
                 Err("this is a DMR channel and this radio is analog-only — " +
                     $"drop '{caps.Model}' from its 'radios' list");
@@ -619,6 +646,7 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
             : new AnalogChannel
             {
                 WideBandwidth = c.WideBandwidth,
+                Mode = c.Mode,
                 RxTone = c.RxTone,
                 TxTone = c.TxTone,
                 Admit = c.Admit ?? AdmitCriterion.Always,

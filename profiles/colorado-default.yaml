@@ -8,6 +8,10 @@ analogHam: true
 digitalHam: true
 gmrs: true                   # RX-only unless `plugmatic config gmrs-tx enable`
 noaa: true                   # NOAA WX zone, always RX-only
+hamCalling: true             # national calling frequencies, band by band, in their own
+                             # zone. Each radio gets the ones it can transmit on in the
+                             # mode the band plan calls for - so a VHF/UHF FM handheld
+                             # takes 2 of the 33, an all-mode HF rig takes most of them.
 namingTemplate: "{khz} {call}"
 maxTalkgroupsPerRepeater: 8
 rxTone: none                 # none = carrier squelch (default) | downlink = decode the

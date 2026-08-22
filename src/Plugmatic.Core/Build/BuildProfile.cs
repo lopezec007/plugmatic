@@ -55,6 +55,11 @@ public sealed class BuildProfile
     public bool DigitalHam { get; set; } = true;
     public bool Gmrs { get; set; } = true;
     public bool Noaa { get; set; } = true;
+    /// <summary>
+    /// The national calling frequencies, band by band, in their own zone. Each radio gets the
+    /// ones it can transmit on in the mode the band plan calls for. [spec §6.3.7]
+    /// </summary>
+    public bool HamCalling { get; set; } = true;
     /// <summary>Tokens: {call} {city} {mhz} {khz}. Result must fit 16 chars after substitution.</summary>
     public string NamingTemplate { get; set; } = "{khz} {call}";
     public List<ProfileTalkgroup> Talkgroups { get; set; } = [];

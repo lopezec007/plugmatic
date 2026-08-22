@@ -86,6 +86,30 @@ The cable appears as a `COMx` port (CH340 driver from Windows Update). Pass it
 explicitly if more than one port exists: `--port COM5`. Credentials are stored
 DPAPI-encrypted under your user profile.
 
+## Standard channels
+
+Every build carries, alongside the repeaters it finds:
+
+| Zone | Contents |
+|---|---|
+| Ham Calling | the national calling frequencies, band by band — see below |
+| GMRS | GMRS 1-22, plus any GMRS repeaters in range |
+| NOAA WX | WX1-7, always receive-only |
+
+The calling table covers 160m up through 23cm, and **each radio gets only what it can
+actually transmit on, in the mode the band plan calls for**. That last part is not
+cosmetic: 14.285 is USB and 10.106 is CW, and generating either as FM would put a wideband
+FM signal into a weak-signal segment. A VHF/UHF FM handheld therefore takes 2 of the 34 —
+146.520 and 446.000 — and skips 144.200 and 432.100 even though they are in band, because
+they are SSB calling frequencies. The build says so:
+
+```
+note: Ham calling frequencies: 2 of 34 programmed; 32 are outside this radio's
+      transmit bands or need a mode it does not have (FM).
+```
+
+Turn them off with `hamCalling: false` in a profile.
+
 ## Repeater data sources
 
 - **RadioID.net** (no key needed): DMR repeaters, color codes, embedded static

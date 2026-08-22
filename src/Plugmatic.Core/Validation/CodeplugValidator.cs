@@ -73,6 +73,12 @@ public static class CodeplugValidator
             }
         }
 
+        // Modulation: a radio that cannot do SSB must not be handed an SSB channel. The
+        // builder filters these out by construction; this catches a hand-written one.
+        foreach (var a in plug.Channels.OfType<AnalogChannel>().Where(a => !caps.SupportsMode(a.Mode)))
+            Err($"channel '{a.Name}': mode {a.Mode.ToString().ToUpperInvariant()} is not something " +
+                $"this radio can do ({string.Join("/", caps.Modes).ToUpperInvariant()})");
+
         // Referential integrity
         var channelNames = plug.Channels.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
         var contactNames = plug.Contacts.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
@@ -121,11 +127,8 @@ public static class CodeplugValidator
 
         // Duplicate channel definitions: same RX+TX+mode+selector is a true duplicate
         // (simplex vs repeater on a shared output differ by TX frequency).
-        foreach (var dupe in plug.Channels.GroupBy(c => (c.RxFrequency.Hz, c.TxFrequency.Hz, c.GetType().Name,
-                     c is DigitalChannel dd
-                         ? $"{dd.TxContactName}/{dd.TimeSlot}"
-                         : (c as AnalogChannel)?.TxTone.ToString()))
-                     .Where(g => g.Count() > 1 && g.Key.Item1 != 0))
+        foreach (var dupe in plug.Channels.GroupBy(DuplicateKey)
+                     .Where(g => g.Count() > 1 && g.Key.RxHz != 0))
         {
             var names = string.Join("', '", dupe.Select(c => c.Name));
             Err($"duplicate channels (same RX/TX/mode/selector): '{names}'");
@@ -148,6 +151,24 @@ public static class CodeplugValidator
 
         return errors;
     }
+
+    /// <summary>
+    /// What makes two channels the same channel as far as the radio is concerned: the same
+    /// frequencies, the same modulation, and the same thing opening the squelch. Two entries
+    /// with this key differ only in name, and the operator has no way to tell them apart.
+    ///
+    /// Shared with the builder, which uses it to avoid generating a standard channel the
+    /// operator has already defined in their own file under a different name — 146.520 is
+    /// both the 2m calling frequency and the first thing anyone puts in a channel file.
+    /// </summary>
+    public static (ulong RxHz, ulong TxHz, string Kind, string Selector) DuplicateKey(Channel c) =>
+    (
+        c.RxFrequency.Hz,
+        c.TxFrequency.Hz,
+        c is AnalogChannel a ? $"analog/{a.Mode}" : "digital",
+        c is DigitalChannel d ? $"{d.TxContactName}/{d.TimeSlot}"
+            : c is AnalogChannel an ? an.TxTone.ToString() : ""
+    );
 
     /// <summary>
     /// The rules that follow from a channel's frequency alone: NOAA is receive-only (I4), and
