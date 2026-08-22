@@ -12,6 +12,8 @@ public static class PlugmaticPaths
     public static string CacheDir => Path.Combine(ConfigDir, "cache");
     public static string RepeaterCacheDb => Path.Combine(CacheDir, "repeaters.sqlite");
     public static string ProfilesDir => Path.Combine(ConfigDir, "profiles");
+    /// <summary>The operator's own channels, picked up by `build` when no --channels is given.</summary>
+    public static string UserChannelsFile => Path.Combine(ConfigDir, "channels.yaml");
     public static string RadiosDir => Path.Combine(Root, "radios");
     public static string RadioDir(string model) => Path.Combine(RadiosDir, model);
 

@@ -20,6 +20,31 @@ public sealed record RadioCapabilities(
     public bool InBand(Frequency f) => TxBands.Any(b => b.Contains(f));
 
     /// <summary>
+    /// What the radio can tune to receive. Defaults to the transmit bands, which is the
+    /// honest answer until a model's wider receive coverage is actually documented — every
+    /// radio here receives at least where it transmits.
+    /// </summary>
+    public IReadOnlyList<BandRange> RxBands { get; init; } = [];
+
+    public bool CanReceive(Frequency f) =>
+        (RxBands.Count > 0 ? RxBands : TxBands).Any(b => b.Contains(f));
+
+    /// <summary>Human-readable band list for error text: "136-174, 400-480 MHz".</summary>
+    public string BandSummary(IReadOnlyList<BandRange> bands) =>
+        string.Join(", ", bands.Select(b => $"{b.Lower.MHz:0.###}-{b.Upper.MHz:0.###}")) + " MHz";
+
+    public string TxBandSummary => BandSummary(TxBands);
+    public string RxBandSummary => BandSummary(RxBands.Count > 0 ? RxBands : TxBands);
+
+    /// <summary>
+    /// False where the radio's format has no representation for an inverted DCS code. The
+    /// UV-5R stores DCS as a one-based table index with no polarity bit anywhere we have
+    /// seen, so a channel asking for D023I cannot be programmed rather than programmed
+    /// wrong. [uv5r-format.md §2.1]
+    /// </summary>
+    public bool SupportsInvertedDcs { get; init; } = true;
+
+    /// <summary>
     /// False on analog-only radios. The builder emits no DMR channels, contacts or group
     /// lists for them — a UV-5R has no digital mode at all, so generating them would
     /// produce a plug it cannot represent.

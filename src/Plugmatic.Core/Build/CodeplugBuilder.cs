@@ -5,7 +5,8 @@ namespace Plugmatic.Core.Build;
 
 public interface ICodeplugBuilder
 {
-    BuildResult Build(IReadOnlyList<Repeater> repeaters, BuildProfile profile, GmrsPolicy gmrs);
+    BuildResult Build(IReadOnlyList<Repeater> repeaters, BuildProfile profile, GmrsPolicy gmrs,
+                      UserChannelSet? userChannels = null);
 }
 
 /// <summary>Repeaters + profile + policy -> IR. Enforces I4/I5 by construction. [spec §6.3]</summary>
@@ -38,12 +39,17 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
          ("NOAA WX4", 162.425m), ("NOAA WX5", 162.450m), ("NOAA WX6", 162.500m),
          ("NOAA WX7", 162.525m)];
 
-    public BuildResult Build(IReadOnlyList<Repeater> repeaters, BuildProfile profile, GmrsPolicy gmrs)
+    public BuildResult Build(IReadOnlyList<Repeater> repeaters, BuildProfile profile, GmrsPolicy gmrs,
+                            UserChannelSet? userChannels = null)
     {
         var notes = new List<string>();
         var plug = new Codeplug();
         var names = new HashSet<string>(StringComparer.Ordinal);
-        var zones = new Dictionary<string, Zone>(StringComparer.Ordinal);
+        // Case-insensitive so a user channel asking for zone "gmrs" merges into the built-in
+        // "GMRS" rather than sitting in a near-identical second zone next to it.
+        var zones = new Dictionary<string, Zone>(StringComparer.OrdinalIgnoreCase);
+        // Names of channels that came from the operator's own file, not from a provider.
+        var userNames = new HashSet<string>(StringComparer.Ordinal);
         // Which repeater produced each channel. Used when a zone has to be split: a radio
         // with small zones should still never cut one repeater's channels across two of them.
         var sourceOf = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -80,6 +86,41 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                                        .Take(caps.MaxContactsPerGroupList).ToList(),
             });
 
+        // ---- the operator's own channels ----
+        // Added before anything generated: their names are reserved first (so a generated
+        // channel is the one that gets disambiguated, never the operator's), they are placed
+        // at the low memory slots where a zone-less radio can actually reach them, and their
+        // zones exist before the repeater pass so a city zone merges instead of duplicating.
+        var mine = userChannels?.For(caps.Model) ?? [];
+        foreach (var uc in mine)
+        {
+            string? contactName = null;
+            if (uc.IsDigital)
+            {
+                if (!caps.SupportsDigital)
+                {
+                    notes.Add($"User channel '{uc.Name}' is DMR and {caps.Model} is analog-only; skipped.");
+                    continue;
+                }
+                contactName = EnsureUserContact(plug, uc, caps.MaxNameLength, notes);
+            }
+            var ch = UserChannelSet.Materialise(uc, caps, contactName);
+            if (ch is DigitalChannel dch && dch.RxGroupListName is null)
+                dch.RxGroupListName = plug.RxGroupLists.FirstOrDefault()?.Name;
+            if (!names.Add(ch.Name))
+            {
+                notes.Add($"User channel '{ch.Name}' duplicates an earlier one on this radio; skipped.");
+                continue;
+            }
+            userNames.Add(ch.Name);
+            plug.Channels.Add(ch);
+            if (uc.Zone is { } zoneName)
+                GetZone(zones, zoneName, caps.MaxNameLength).ChannelNames.Add(ch.Name);
+        }
+        if (userNames.Count > 0)
+            notes.Add($"{userNames.Count} channel(s) from your own channel file, placed first " +
+                      $"(memory 1-{userNames.Count}).");
+
         var ordered = repeaters.OrderBy(r => r.DistanceKm).ToList();
 
         // Channel budget. On a radio with room to spare this never bites; on a 128-channel
@@ -87,10 +128,12 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // the far ones — but the fixed GMRS and NOAA channels are reserved up front, because
         // "the standard frequencies are in there" should not depend on how many repeaters
         // happen to be in range.
+        // The operator's own channels are already in the list and are never what gets cut,
+        // so the budget below is a ceiling on the running total rather than on repeaters alone.
         int budget = Math.Min(caps.MaxChannels, profile.MaxChannels);
-        int reserved = (profile.Gmrs ? Gmrs462Interstitial.Length + Gmrs467Interstitial.Length + GmrsMain.Length : 0)
-                     + (profile.Noaa ? NoaaChannels.Length : 0);
-        int repeaterBudget = Math.Max(0, budget - reserved);
+        int fixedChannels = (profile.Gmrs ? Gmrs462Interstitial.Length + Gmrs467Interstitial.Length + GmrsMain.Length : 0)
+                          + (profile.Noaa ? NoaaChannels.Length : 0);
+        int repeaterBudget = Math.Max(0, budget - fixedChannels);
         bool RepeaterRoom() => plug.Channels.Count < repeaterBudget;
 
         // Provider data sometimes carries corrupt offsets (e.g. +600 MHz); a repeater whose
@@ -158,15 +201,15 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             foreach (var (num, mhz) in Gmrs462Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    caps.NearestPower(PowerLevel.Medium), wide: true, caps.MaxNameLength);            // 5 W ERP class: never High
+                    caps.NearestPower(PowerLevel.Medium), wide: true, caps.MaxNameLength, notes);     // 5 W ERP class: never High
             foreach (var (num, mhz) in Gmrs467Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    caps.PowerNearestWatts(Gmrs467Watts), wide: false, caps.MaxNameLength);   // narrow 12.5 kHz
+                    caps.PowerNearestWatts(Gmrs467Watts), wide: false, caps.MaxNameLength, notes);   // narrow 12.5 kHz
             foreach (var (num, mhz) in GmrsMain)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    caps.NearestPower(PowerLevel.High), wide: true, caps.MaxNameLength);              // 50 W class -> radio max
+                    caps.NearestPower(PowerLevel.High), wide: true, caps.MaxNameLength, notes);       // 50 W class -> radio max
 
             var gmrsRepeaters = ordered.Where(r => r.Service == RepeaterService.Gmrs).ToList();
             // Two GMRS repeaters on the same channel with the same uplink tone are the same
@@ -223,6 +266,12 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 // all seven onto one name — drop the prefix instead of the number.
                 string wx = Fit(name, caps.MaxNameLength);
                 if (wx != name) wx = Fit(name.Replace("NOAA ", ""), caps.MaxNameLength);
+                if (names.Contains(wx))
+                {
+                    notes.Add($"Standard {wx} not generated: your own channel file defines a " +
+                              "channel by that name, and it takes precedence.");
+                    continue;
+                }
                 var ch = new AnalogChannel
                 {
                     Name = wx,
@@ -254,11 +303,15 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 plug.Zones.Add(part);
         }
 
-        // ---- zone order: GMRS, places A-Z, NOAA last; channels A-Z within each ----
+        // ---- zone order: GMRS, your own zones, places A-Z, NOAA last ----
+        // A zone made entirely of your own channels sits near the front rather than being
+        // filed alphabetically among the towns: "Work" and "Family" are things you reach for,
+        // not places you happen to be driving through.
         int Rank(Zone z) =>
             z.Name.StartsWith("GMRS", StringComparison.Ordinal) ? 0
-            : z.Name.StartsWith(CodeplugValidator.NoaaZoneName, StringComparison.Ordinal) ? 2
-            : 1;
+            : z.Name.StartsWith(CodeplugValidator.NoaaZoneName, StringComparison.Ordinal) ? 3
+            : z.ChannelNames.All(userNames.Contains) ? 1
+            : 2;
         plug.Zones.Sort((a, b) =>
         {
             int byRank = Rank(a).CompareTo(Rank(b));
@@ -268,7 +321,11 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // GMRS and NOAA keep their channels in service order (GMRS 1..22, WX1..WX7), which is
         // the order anyone reads them in; everywhere else alphabetical is what makes a mixed
         // analog/DMR zone navigable.
-        foreach (var zone in plug.Zones.Where(z => Rank(z) == 1))
+        // Place zones are alphabetised — that is what makes a mixed analog/DMR zone navigable,
+        // and a user channel merged into one takes its place in that order. GMRS and NOAA keep
+        // service order (GMRS 1..22, WX1..WX7), with anything of yours ahead of it because
+        // your channels occupy the low memory slots; a zone of your own keeps file order.
+        foreach (var zone in plug.Zones.Where(z => Rank(z) == 2))
             zone.ChannelNames.Sort((a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
 
         BuildScanLists(plug, notes);
@@ -459,17 +516,71 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         return GetZone(zones, key, caps.MaxNameLength);
     }
 
+    /// <summary>
+    /// The zone names the builder owns. A user channel naming one of these — in any casing —
+    /// joins that zone rather than creating a second one beside it, and the zone keeps the
+    /// canonical spelling so the ordering rules below still recognise it.
+    /// </summary>
+    private static readonly string[] ReservedZones = ["GMRS", CodeplugValidator.NoaaZoneName];
+
     private static Zone GetZone(Dictionary<string, Zone> zones, string name, int nameWidth)
     {
+        foreach (var reserved in ReservedZones)
+            if (name.Equals(reserved, StringComparison.OrdinalIgnoreCase)) { name = reserved; break; }
         if (!zones.TryGetValue(name, out var zone))
             zones[name] = zone = new Zone { Name = Fit(name, nameWidth) };
         return zone;
     }
 
-    private static void AddGmrs(Codeplug plug, Zone zone, HashSet<string> names, string name,
-        decimal rxMHz, decimal txMHz, TxPermit permit, PowerLevel power, bool wide, int nameWidth)
+    /// <summary>
+    /// The contact a user DMR channel transmits to. An ID already in the table wins — the
+    /// profile's "Colorado" and a user channel's "CO Statewide" on 3108 are the same
+    /// talkgroup, and giving the radio two contacts for one ID makes the received-call
+    /// display depend on which one it finds first.
+    /// </summary>
+    private string? EnsureUserContact(
+        Codeplug plug, ResolvedUserChannel uc, int nameWidth, List<string> notes)
+    {
+        var byId = plug.Contacts.FirstOrDefault(c => c.DmrId == uc.TalkgroupId);
+        if (byId is not null)
+        {
+            var wanted = Fit(uc.TalkgroupName ?? "", nameWidth);
+            if (wanted.Length > 0 && wanted != byId.Name)
+                notes.Add($"User channel '{uc.Name}': talkgroup {uc.TalkgroupId} is already in the " +
+                          $"contact list as '{byId.Name}'; using that rather than adding " +
+                          $"'{wanted}' as a second contact for the same ID.");
+            return byId.Name;
+        }
+        if (plug.Contacts.Count >= caps.MaxContacts)
+        {
+            notes.Add($"User channel '{uc.Name}': contact table is full; talkgroup " +
+                      $"{uc.TalkgroupId} not added.");
+            return null;
+        }
+        var name = Fit(uc.TalkgroupName ?? $"TG{uc.TalkgroupId}", nameWidth);
+        for (int i = 2; plug.Contacts.Any(c => c.Name == name); i++)
+            name = Fit(uc.TalkgroupName ?? "", Math.Max(1, nameWidth - (i.ToString().Length + 1))) + "~" + i;
+        plug.Contacts.Add(new Contact { Name = name, Type = uc.TalkgroupType, DmrId = uc.TalkgroupId });
+        return name;
+    }
+
+
+    /// <summary>
+    /// Add one fixed-frequency GMRS channel. Returns false when the operator already defined
+    /// a channel by that name: theirs wins, and ours is dropped with a note rather than
+    /// appearing beside it as "GMRS 5~2".
+    /// </summary>
+    private static bool AddGmrs(Codeplug plug, Zone zone, HashSet<string> names, string name,
+        decimal rxMHz, decimal txMHz, TxPermit permit, PowerLevel power, bool wide, int nameWidth,
+        List<string>? notes = null)
     {
         name = Fit(name, nameWidth);
+        if (names.Contains(name))
+        {
+            notes?.Add($"Standard {name} not generated: your own channel file defines a channel " +
+                       "by that name, and it takes precedence.");
+            return false;
+        }
         var ch = new AnalogChannel
         {
             Name = name,
@@ -482,6 +593,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         names.Add(name);
         plug.Channels.Add(ch);
         zone.ChannelNames.Add(ch.Name);
+        return true;
     }
 
     /// <summary>kHz fragment of the output frequency, e.g. 448.775 MHz -> "775".</summary>

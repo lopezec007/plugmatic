@@ -1,0 +1,67 @@
+# plugmatic — your own channels.
+#
+# These are merged into every build alongside the generated repeater, GMRS and NOAA
+# channels. Yours take the low memory slots and win any name collision.
+#
+# Check this file at any time, without hardware:
+#     plugmatic channels check --file channels.yaml
+#
+# Required: name, rx, radios (and zone, on radios that have zones).
+channels:
+
+  # --- simplex, no tones -------------------------------------------------------
+  - name: Home Simplex
+    shortName: HOME          # used where `name` is too wide (the UV-5R shows 7 chars)
+    rx: 146.520              # MHz unless you add a unit: "146520 kHz" also works
+    radios: [all]
+    zone: Personal           # a zone of your own; it sorts just after GMRS
+
+  # --- a repeater, by offset ---------------------------------------------------
+  - name: Club Repeater
+    shortName: CLUB
+    rx: 447.775
+    offset: -5 MHz           # or give `tx:` instead — supplying both, disagreeing, is an error
+    tone:
+      tx: { type: ctcss, tone: 103.5 }
+      rx: { type: ctcss, tone: 103.5 }
+    power: high
+    bandwidth: wide          # wide (25 kHz, default) | narrow (12.5 kHz)
+    admit: channel-free      # always (default) | channel-free | tone
+    radios: [all]
+    zone: Personal
+
+  # --- merging into a zone plugmatic already builds -----------------------------
+  # `zone: GMRS` lands this next to the standard GMRS 1-22, rather than in a
+  # second zone of its own. Matching is case-insensitive.
+  - name: Work Simplex
+    shortName: WORK
+    rx: 462.6625             # GMRS 5
+    txTone: D023N            # shorthand for tone.tx — a DCS code, normal polarity
+    rxTone: D023N
+    radios: [all]
+    zone: GMRS
+
+  # --- a DMR channel -----------------------------------------------------------
+  # Every dmr field is required once the block is present. Analog-only radios must
+  # not be listed here; `radios: [all]` on a DMR channel skips them with a note.
+  - name: KB0VGD Local
+    rx: 447.325
+    offset: -5 MHz
+    dmr:
+      colorCode: 1
+      timeSlot: 2
+      talkgroup: { name: Local 2, id: 2 }
+    radios: [d878uv, dm32uv]
+    zone: Fort Collins       # merges into the generated Fort Collins zone
+
+  # --- receive-only ------------------------------------------------------------
+  - name: Marine 16
+    shortName: MAR16
+    rx: 156.800
+    txEnabled: false         # default is true
+    radios: [all]
+    zone: Personal
+
+# Fields not shown: `squelch` (0-15, default 3), `dmr.rxGroupList` (defaults to the
+# generated "RX All"), `dmr.talkgroup.type` (group | private — Parrot-style test
+# talkgroups are private), and `tone.*.polarity` (normal | inverted, DCS only).

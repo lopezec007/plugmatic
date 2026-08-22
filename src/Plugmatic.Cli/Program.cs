@@ -19,6 +19,7 @@ root.Subcommands.Add(DevCommands.Build());
 root.Subcommands.Add(ConfigCommand.Build());
 root.Subcommands.Add(FetchCommand.Build());
 root.Subcommands.Add(BuildCommand.Build());
+root.Subcommands.Add(ChannelsCommand.Build());
 
 try
 {

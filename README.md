@@ -33,6 +33,20 @@ plugmatic build --location 80525 --radius 40mi       # generate (no hardware tou
 plugmatic write --radio dm32uv --plug <run-dir>      # program (auto pre-write backup)
 ```
 
+Your own channels — a club repeater, a family GMRS channel with its own tones — go in a
+YAML file that is merged into every build. Zones merge by name, so a channel asking for
+`zone: GMRS` lands with the standard GMRS 1-22 rather than in a zone of its own:
+
+```sh
+plugmatic channels example --out ~/Plugmatic/config/channels.yaml   # commented template
+plugmatic channels check                                            # validate: no radio, no network
+plugmatic build --location 80525                                    # picked up automatically
+```
+
+See [docs/user-channels.md](docs/user-channels.md) for the full field list and what is
+checked. `plugmatic channels check` validates against **every** radio the file targets, so
+"this name is too wide for the UV-5RA" surfaces before you build for one.
+
 Every hardware operation creates a run directory under `~/Plugmatic/radios/dm32uv/`
 with the binary artifacts, decoded YAML, a full transfer log, and a manifest. To roll
 back to any earlier state:

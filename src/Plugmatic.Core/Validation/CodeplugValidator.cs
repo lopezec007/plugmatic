@@ -20,6 +20,14 @@ public static class CodeplugValidator
     public static readonly ulong[] Gmrs467InterstitialsHz =
         [467_562_500, 467_587_500, 467_612_500, 467_637_500, 467_662_500, 467_687_500, 467_712_500];
 
+    /// <summary>462 MHz interstitials (GMRS 1–7), a 5 W ERP class. [D9]</summary>
+    public static readonly ulong[] Gmrs462InterstitialsHz =
+        [462_562_500, 462_587_500, 462_612_500, 462_637_500, 462_662_500, 462_687_500, 462_712_500];
+
+    /// <summary>Power ceilings by frequency, in watts. Applies to any channel, however it got here.</summary>
+    private const decimal Gmrs467Watts = 0.5m;
+    private const decimal Gmrs462Watts = 5m;
+
     public static List<string> Validate(Codeplug plug, RadioCapabilities caps)
     {
         var errors = new List<string>();
@@ -123,21 +131,10 @@ public static class CodeplugValidator
             Err($"duplicate channels (same RX/TX/mode/selector): '{names}'");
         }
 
-        // I4: NOAA frequencies and 467 interstitials must be TxInhibited, regardless of config.
+        // I4/D9: what a channel is allowed to do is decided by its frequency, whoever
+        // authored it — generated here or written by hand in a user channel file.
         foreach (var ch in plug.Channels)
-        {
-            if (NoaaFrequenciesHz.Contains(ch.RxFrequency.Hz) && ch.TxPermit != TxPermit.Inhibited)
-                Err($"I4 violation: NOAA channel '{ch.Name}' must be RX-only");
-            // D9 (revised 2026-08-22): these may transmit, but never above the step closest to
-            // the 0.5 W they are rated for. The operator can enable transmit; the operator
-            // cannot end up transmitting on FRS at the radio's maximum by accident.
-            if (Gmrs467InterstitialsHz.Contains(ch.RxFrequency.Hz)
-                && ch.TxPermit != TxPermit.Inhibited
-                && ch.Power != caps.PowerNearestWatts(0.5m))
-                Err($"D9 violation: 467-interstitial channel '{ch.Name}' transmits at {ch.Power}; " +
-                    $"these are rated 0.5 W, so this radio's closest step is " +
-                    $"{caps.PowerNearestWatts(0.5m)}");
-        }
+            foreach (var e in FrequencyClassErrors(ch, caps)) Err(e);
 
         // DMR ID sanity
         foreach (var c in plug.Contacts.Where(c => c.DmrId == 0 || c.DmrId > 0xFFFFFF))
@@ -151,6 +148,40 @@ public static class CodeplugValidator
 
         return errors;
     }
+
+    /// <summary>
+    /// The rules that follow from a channel's frequency alone: NOAA is receive-only (I4), and
+    /// the GMRS interstitials are power-capped by their class (D9). Shared with the user
+    /// channel checker so `plugmatic channels check` catches these without a build.
+    /// </summary>
+    public static IEnumerable<string> FrequencyClassErrors(Channel ch, RadioCapabilities caps)
+    {
+        if (NoaaFrequenciesHz.Contains(ch.RxFrequency.Hz) && ch.TxPermit != TxPermit.Inhibited)
+            yield return $"I4 violation: NOAA channel '{ch.Name}' must be RX-only";
+
+        // D9 (revised 2026-08-22): the 467 interstitials may transmit, but never above the
+        // step closest to the 0.5 W they are rated for. The operator can enable transmit; the
+        // operator cannot end up transmitting on FRS at the radio's maximum by accident.
+        if (Gmrs467InterstitialsHz.Contains(ch.RxFrequency.Hz)
+            && ch.TxPermit != TxPermit.Inhibited
+            && ch.Power != caps.PowerNearestWatts(Gmrs467Watts))
+            yield return $"D9 violation: 467-interstitial channel '{ch.Name}' transmits at " +
+                         $"{ch.Power}; these are rated {Gmrs467Watts} W, so this radio's " +
+                         $"closest step is {caps.PowerNearestWatts(Gmrs467Watts)}";
+
+        // The 462 interstitials are a 5 W ERP class. The builder puts its own on Medium, well
+        // under it; this catches a hand-written channel asking for Turbo on GMRS 1-7.
+        if (Gmrs462InterstitialsHz.Contains(ch.RxFrequency.Hz)
+            && ch.TxPermit != TxPermit.Inhibited
+            && WattsOf(caps, ch.Power) > Gmrs462Watts)
+            yield return $"D9 violation: 462-interstitial channel '{ch.Name}' transmits at " +
+                         $"{ch.Power} (~{WattsOf(caps, ch.Power)} W); GMRS 1-7 are a " +
+                         $"{Gmrs462Watts} W class";
+    }
+
+    /// <summary>The nominal wattage of a level on this radio; 0 if the radio has no such step.</summary>
+    private static decimal WattsOf(RadioCapabilities caps, PowerLevel level) =>
+        caps.PowerSteps.FirstOrDefault(s => s.Level == level)?.Watts ?? 0m;
 
     public static bool IsRawScanListRef(string name) =>
         name.StartsWith('#') && int.TryParse(name.AsSpan(1), out int n) && n is > 0 and < 64;

@@ -1,0 +1,897 @@
+using Plugmatic.Core.Build;
+using Plugmatic.Core.Model;
+using Plugmatic.Core.Validation;
+using Plugmatic.Radios.D878uv.Format;
+using Plugmatic.Radios.Dm32uv.Format;
+using Plugmatic.Radios.Uv5r.Format;
+
+namespace Plugmatic.Tests;
+
+/// <summary>Parsing and phase-1 (radio-independent) validation of user channel files.</summary>
+public class UserChannelParseTests
+{
+    private static readonly string[] Known = ["d878uv", "dm32uv", "uv5r"];
+
+    private static UserChannelSet Load(string yaml) => UserChannelSet.LoadText(yaml, Known, "test.yaml");
+
+    private static List<string> Errors(string yaml)
+    {
+        UserChannelSet.TryLoad([], Known, out _);       // keep the no-file path exercised
+        try { UserChannelSet.LoadText(yaml, Known, "test.yaml"); return []; }
+        catch (UserChannelException e) { return [.. e.Errors]; }
+    }
+
+    private static void AssertError(string yaml, string fragment)
+    {
+        var errors = Errors(yaml);
+        Assert.True(errors.Any(e => e.Contains(fragment, StringComparison.OrdinalIgnoreCase)),
+            $"expected an error containing '{fragment}', got:\n  " + string.Join("\n  ", errors));
+    }
+
+    private const string Minimal = """
+        channels:
+          - name: Simplex
+            rx: 146.520
+            radios: [all]
+        """;
+
+    [Fact]
+    public void Minimal_channel_parses_with_documented_defaults()
+    {
+        var c = Load(Minimal).Channels.Single();
+        Assert.Equal("Simplex", c.Name);
+        Assert.Equal(Frequency.FromMHz(146.520m), c.Rx);
+        Assert.Equal(c.Rx, c.Tx);                       // tx defaults to rx
+        Assert.True(c.TxEnabled);                       // transmit on by default
+        Assert.True(c.WideBandwidth);
+        Assert.Equal(3, c.Squelch);
+        Assert.Null(c.Power);                           // "whatever this radio calls High"
+        Assert.False(c.IsDigital);
+        Assert.Equal(SelectiveCall.None, c.RxTone);
+        Assert.Equal(SelectiveCall.None, c.TxTone);
+    }
+
+    [Fact]
+    public void Name_is_required()
+        => AssertError("channels: [{ rx: 146.520, radios: [all] }]", "'name' is required");
+
+    [Fact]
+    public void Rx_is_required()
+        => AssertError("channels: [{ name: Simplex, radios: [all] }]", "'rx' is required");
+
+    [Fact]
+    public void Radios_is_required_and_names_what_it_would_accept()
+    {
+        AssertError("channels: [{ name: Simplex, rx: 146.520 }]", "'radios' is required");
+        AssertError("channels: [{ name: Simplex, rx: 146.520 }]", "d878uv, dm32uv, uv5r");
+    }
+
+    [Fact]
+    public void Unknown_keys_are_rejected_rather_than_ignored()
+    {
+        // A misspelled key that is quietly dropped leaves a channel that is wrong in a way
+        // nothing reports; the profile loader ignores unknown keys, this one must not.
+        AssertError("""
+            channels:
+              - name: Simplex
+                frequency: 146.520
+                radios: [all]
+            """, "frequency");
+    }
+
+    [Fact]
+    public void Offset_sets_the_transmit_frequency()
+    {
+        var c = Load("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                offset: -5 MHz
+                radios: [all]
+            """).Channels.Single();
+        Assert.Equal(Frequency.FromMHz(442.775m), c.Tx);
+    }
+
+    [Theory]
+    [InlineData("-600 kHz", 145.150)]
+    [InlineData("-0.600", 145.150)]
+    [InlineData("+5", 150.750)]
+    [InlineData("-600000 Hz", 145.150)]
+    public void Offsets_accept_units_and_signs(string offset, double expectedMHz)
+    {
+        var c = Load($"""
+            channels:
+              - name: Rptr
+                rx: 145.750
+                offset: "{offset}"
+                radios: [all]
+            """).Channels.Single();
+        Assert.Equal(Frequency.FromMHz((decimal)expectedMHz), c.Tx);
+    }
+
+    [Fact]
+    public void Tx_and_offset_may_both_be_given_when_they_agree()
+    {
+        var c = Load("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                tx: 442.775
+                offset: -5 MHz
+                radios: [all]
+            """).Channels.Single();
+        Assert.Equal(Frequency.FromMHz(442.775m), c.Tx);
+    }
+
+    [Fact]
+    public void Tx_and_offset_that_disagree_are_an_error_that_shows_both()
+    {
+        var errors = Errors("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                tx: 442.775
+                offset: -600 kHz
+                radios: [all]
+            """);
+        var e = Assert.Single(errors);
+        Assert.Contains("disagree", e);
+        Assert.Contains("442.775000", e);          // what tx says
+        Assert.Contains("447.175000", e);          // what the offset implies
+        Assert.Contains("-5", e);                  // the offset that would have been right
+    }
+
+    // ---------------------------------------------------------------- tones
+
+    [Fact]
+    public void Tone_shorthand_reads_ctcss_and_dcs()
+    {
+        var c = Load("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                txTone: "100.0"
+                rxTone: D023N
+                radios: [all]
+            """).Channels.Single();
+        Assert.Equal(SelectiveCall.Ctcss(100.0m), c.TxTone);
+        Assert.Equal(ToneKind.Dcs, c.RxTone.Kind);
+        Assert.Equal("D023N", c.RxTone.ToString());
+    }
+
+    [Fact]
+    public void Tone_block_reads_type_and_value_separately()
+    {
+        var c = Load("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                tone:
+                  tx: { type: ctcss, tone: 103.5 }
+                  rx: { type: dcs, tone: "023", polarity: normal }
+                radios: [all]
+            """).Channels.Single();
+        Assert.Equal(SelectiveCall.Ctcss(103.5m), c.TxTone);
+        Assert.Equal("D023N", c.RxTone.ToString());
+    }
+
+    [Fact]
+    public void Ctcss_type_with_a_dcs_value_is_named_as_such()
+        => AssertError("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                tone: { tx: { type: ctcss, tone: D023N } }
+                radios: [all]
+            """, "type is 'ctcss' but 'D023N' is a DCS code");
+
+    [Fact]
+    public void Dcs_type_with_a_ctcss_value_is_named_as_such()
+        => AssertError("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                tone: { tx: { type: dcs, tone: 100.0 } }
+                radios: [all]
+            """, "type is 'dcs' but '100.0' is not a DCS code");
+
+    [Fact]
+    public void A_tone_that_no_radio_offers_is_rejected_with_the_nearest_one()
+        => AssertError("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                txTone: "101.0"
+                radios: [all]
+            """, "closest is 100.0");
+
+    [Fact]
+    public void Dcs_codes_are_octal_so_eight_and_nine_cannot_appear()
+        => AssertError("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                tone: { tx: { type: dcs, tone: "089" } }
+                radios: [all]
+            """, "octal");
+
+    [Fact]
+    public void A_dcs_code_outside_the_standard_list_is_rejected()
+        => AssertError("""
+            channels:
+              - name: Rptr
+                rx: 447.775
+                tone: { tx: { type: dcs, tone: "024" } }
+                radios: [all]
+            """, "not a standard DCS code");
+
+    [Fact]
+    public void Type_without_a_tone_and_tone_without_a_type_are_both_errors()
+    {
+        AssertError("""
+            channels:
+              - name: A
+                rx: 447.775
+                tone: { tx: { type: ctcss } }
+                radios: [all]
+            """, "without a 'tone'");
+        AssertError("""
+            channels:
+              - name: A
+                rx: 447.775
+                tone: { tx: { tone: 100.0 } }
+                radios: [all]
+            """, "without a 'type'");
+    }
+
+    [Fact]
+    public void Polarity_is_a_dcs_notion_only()
+        => AssertError("""
+            channels:
+              - name: A
+                rx: 447.775
+                tone: { tx: { type: ctcss, tone: 100.0, polarity: inverted } }
+                radios: [all]
+            """, "applies only to DCS");
+
+    [Fact]
+    public void A_dcs_suffix_contradicting_polarity_is_an_error()
+        => AssertError("""
+            channels:
+              - name: A
+                rx: 447.775
+                tone: { tx: { type: dcs, tone: D023I, polarity: normal } }
+                radios: [all]
+            """, "says inverted but polarity says normal");
+
+    [Fact]
+    public void The_block_and_the_shorthand_cannot_both_set_one_direction()
+        => AssertError("""
+            channels:
+              - name: A
+                rx: 447.775
+                txTone: "100.0"
+                tone: { tx: { type: ctcss, tone: 103.5 } }
+                radios: [all]
+            """, "use one");
+
+    [Fact]
+    public void Type_none_with_a_value_is_a_contradiction()
+        => AssertError("""
+            channels:
+              - name: A
+                rx: 447.775
+                tone: { tx: { type: none, tone: 100.0 } }
+                radios: [all]
+            """, "type is 'none' but a tone");
+
+    // ---------------------------------------------------------------- DMR
+
+    [Fact]
+    public void A_complete_dmr_block_parses()
+    {
+        var c = Load("""
+            channels:
+              - name: Rptr TG
+                rx: 447.325
+                offset: -5 MHz
+                dmr:
+                  colorCode: 3
+                  timeSlot: 2
+                  talkgroup: { name: Colorado, id: 3108, type: group }
+                radios: [d878uv]
+            """).Channels.Single();
+        Assert.True(c.IsDigital);
+        Assert.Equal(3, c.ColorCode);
+        Assert.Equal(TimeSlot.TS2, c.TimeSlot);
+        Assert.Equal("Colorado", c.TalkgroupName);
+        Assert.Equal(3108u, c.TalkgroupId);
+        Assert.Equal(CallType.Group, c.TalkgroupType);
+    }
+
+    [Theory]
+    [InlineData("colorCode", "'dmr.colorCode' is required")]
+    [InlineData("timeSlot", "'dmr.timeSlot' is required")]
+    public void Every_dmr_field_is_required_once_the_block_exists(string drop, string expected)
+    {
+        var lines = """
+            channels:
+              - name: Rptr TG
+                rx: 447.325
+                dmr:
+                  colorCode: 3
+                  timeSlot: 2
+                  talkgroup: { name: Colorado, id: 3108 }
+                radios: [d878uv]
+            """.Split('\n').Where(l => !l.TrimStart().StartsWith(drop + ":"));
+        AssertError(string.Join("\n", lines), expected);
+    }
+
+    [Fact]
+    public void A_talkgroup_needs_both_a_name_and_an_id()
+    {
+        AssertError("""
+            channels:
+              - name: T
+                rx: 447.325
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: Colorado } }
+                radios: [d878uv]
+            """, "'dmr.talkgroup.id' is required");
+        AssertError("""
+            channels:
+              - name: T
+                rx: 447.325
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { id: 3108 } }
+                radios: [d878uv]
+            """, "'dmr.talkgroup.name' is required");
+    }
+
+    [Fact]
+    public void Talkgroup_ids_are_twenty_four_bit()
+        => AssertError("""
+            channels:
+              - name: T
+                rx: 447.325
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: Big, id: 99999999 } }
+                radios: [d878uv]
+            """, "24-bit");
+
+    [Theory]
+    [InlineData("colorCode: 16", "outside 0-15")]
+    [InlineData("timeSlot: 3", "must be 1 or 2")]
+    public void Dmr_fields_are_range_checked(string bad, string expected)
+        => AssertError($$"""
+            channels:
+              - name: T
+                rx: 447.325
+                dmr: { {{bad}}, colorCode: 1, timeSlot: 1, talkgroup: { name: A, id: 1 } }
+                radios: [d878uv]
+            """.Replace("{ colorCode: 16, colorCode: 1", "{ colorCode: 16")
+               .Replace("{ timeSlot: 3, colorCode: 1, timeSlot: 1", "{ timeSlot: 3, colorCode: 1"),
+            expected);
+
+    [Fact]
+    public void Analog_tones_do_not_belong_on_a_dmr_channel()
+        => AssertError("""
+            channels:
+              - name: T
+                rx: 447.325
+                txTone: "100.0"
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: A, id: 1 } }
+                radios: [d878uv]
+            """, "do not apply to a DMR channel");
+
+    [Fact]
+    public void Bandwidth_does_not_belong_on_a_dmr_channel()
+        => AssertError("""
+            channels:
+              - name: T
+                rx: 447.325
+                bandwidth: wide
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: A, id: 1 } }
+                radios: [d878uv]
+            """, "does not apply to a DMR channel");
+
+    // ---------------------------------------------------------------- misc fields
+
+    [Theory]
+    [InlineData("wide", true)]
+    [InlineData("narrow", false)]
+    [InlineData("25", true)]
+    [InlineData("12.5 kHz", false)]
+    public void Bandwidth_accepts_words_and_numbers(string text, bool wide)
+    {
+        var c = Load($"""
+            channels:
+              - name: A
+                rx: 146.520
+                bandwidth: "{text}"
+                radios: [all]
+            """).Channels.Single();
+        Assert.Equal(wide, c.WideBandwidth);
+    }
+
+    [Fact]
+    public void An_unknown_radio_name_is_a_typo_worth_reporting()
+        => AssertError("""
+            channels:
+              - name: A
+                rx: 146.520
+                radios: [uv5ra]
+            """, "unknown radio 'uv5ra'");
+
+    [Fact]
+    public void Duplicate_names_across_the_set_are_rejected()
+        => AssertError("""
+            channels:
+              - name: Same
+                rx: 146.520
+                radios: [all]
+              - name: same
+                rx: 146.540
+                radios: [all]
+            """, "duplicate channel name");
+
+    [Fact]
+    public void Squelch_and_power_and_admit_are_range_checked()
+    {
+        AssertError("""
+            channels: [{ name: A, rx: 146.52, squelch: 99, radios: [all] }]
+            """, "outside 0-15");
+        AssertError("""
+            channels: [{ name: A, rx: 146.52, power: enormous, radios: [all] }]
+            """, "'power' 'enormous' is not one of");
+        AssertError("""
+            channels: [{ name: A, rx: 146.52, admit: whenever, radios: [all] }]
+            """, "'admit' 'whenever' is not one of");
+    }
+
+    [Fact]
+    public void A_bad_frequency_is_reported_with_the_text_that_was_typed()
+        => AssertError("""
+            channels: [{ name: A, rx: one-forty-six, radios: [all] }]
+            """, "'one-forty-six' is not a number");
+}
+
+/// <summary>Phase 2: the checks whose answer depends on which radio is being programmed.</summary>
+public class UserChannelRadioTests
+{
+    private static readonly string[] Known = ["d878uv", "dm32uv", "uv5r"];
+    private static readonly RadioCapabilities D878 = D878uvCodec.Instance.Capabilities;
+    private static readonly RadioCapabilities Dm32 = Dm32uvCodec.Instance.Capabilities;
+    private static readonly RadioCapabilities Uv5r = Uv5rCodec.Instance.Capabilities;
+
+    private static UserChannelSet Load(string yaml) => UserChannelSet.LoadText(yaml, Known, "test.yaml");
+
+    private static void AssertError(string yaml, RadioCapabilities caps, string fragment)
+    {
+        var errors = Load(yaml).Validate(caps);
+        Assert.True(errors.Any(e => e.Contains(fragment, StringComparison.OrdinalIgnoreCase)),
+            $"expected an error containing '{fragment}', got:\n  " + string.Join("\n  ", errors));
+    }
+
+    [Fact]
+    public void A_name_too_wide_for_the_display_is_an_error_not_a_truncation()
+        => AssertError("""
+            channels: [{ name: Home Simplex, rx: 146.52, radios: [all] }]
+            """, Uv5r, "add a 'shortName' of at most 7");
+
+    [Fact]
+    public void A_short_name_rescues_it_and_only_where_it_is_needed()
+    {
+        var set = Load("""
+            channels: [{ name: Home Simplex, shortName: HOME, rx: 146.52, radios: [all], zone: Z }]
+            """);
+        Assert.Empty(set.Validate(Uv5r));
+        Assert.Empty(set.Validate(D878));
+        var c = set.Channels.Single();
+        Assert.Equal("HOME", c.NameFor(Uv5r.MaxNameLength));           // narrow display
+        Assert.Equal("Home Simplex", c.NameFor(D878.MaxNameLength));   // wide one keeps the full name
+    }
+
+    [Fact]
+    public void Out_of_band_receive_is_reported_against_the_radios_own_range()
+        => AssertError("""
+            channels: [{ name: Six Metre, rx: 52.525, radios: [all], zone: Z }]
+            """, D878, "outside this radio's range (136-174, 400-480 MHz)");
+
+    [Fact]
+    public void Out_of_band_transmit_suggests_the_receive_only_escape_hatch()
+        => AssertError("""
+            channels: [{ name: Airband, rx: 121.5, radios: [all], zone: Z }]
+            """, D878, "set 'txEnabled: false'");
+
+    [Fact]
+    public void A_receive_only_channel_is_not_held_to_the_transmit_bands()
+    {
+        // NOAA at 162 MHz is in band, but the principle is the point: a channel that never
+        // keys up is judged on where it listens.
+        var set = Load("""
+            channels: [{ name: WX, rx: 162.55, txEnabled: false, radios: [all], zone: Z }]
+            """);
+        Assert.Empty(set.Validate(D878));
+    }
+
+    [Fact]
+    public void A_power_step_the_radio_does_not_have_is_refused()
+    {
+        AssertError("""
+            channels: [{ name: A, rx: 146.52, power: turbo, radios: [all], zone: Z }]
+            """, Dm32, "not a step this radio has (low, medium, high)");
+        AssertError("""
+            channels: [{ name: A, rx: 146.52, power: medium, radios: [all], zone: Z }]
+            """, Uv5r, "not a step this radio has (low, high)");
+        Assert.Empty(Load("""
+            channels: [{ name: A, rx: 146.52, power: turbo, radios: [all], zone: Z }]
+            """).Validate(D878));
+    }
+
+    [Fact]
+    public void A_dmr_channel_cannot_go_on_an_analog_only_radio()
+        => AssertError("""
+            channels:
+              - name: TG
+                rx: 447.325
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: A, id: 1 } }
+                radios: [all]
+            """, Uv5r, "analog-only");
+
+    [Fact]
+    public void A_zone_is_required_where_zones_are_how_you_reach_a_channel()
+    {
+        AssertError("""
+            channels: [{ name: A, rx: 146.52, radios: [all] }]
+            """, D878, "'zone' is required on d878uv");
+        // The UV-5R has no zone concept, so it neither needs one nor cares how wide it is.
+        Assert.Empty(Load("""
+            channels: [{ name: A, rx: 146.52, radios: [all] }]
+            """).Validate(Uv5r));
+        Assert.Empty(Load("""
+            channels: [{ name: A, rx: 146.52, radios: [all], zone: A Very Long Zone Name }]
+            """).Validate(Uv5r));
+    }
+
+    [Fact]
+    public void Inverted_dcs_is_refused_where_the_format_cannot_hold_it()
+    {
+        AssertError("""
+            channels: [{ name: A, rx: 146.52, txTone: D023I, radios: [all] }]
+            """, Uv5r, "no representation for an inverted DCS code");
+        Assert.Empty(Load("""
+            channels: [{ name: A, rx: 146.52, txTone: D023I, radios: [all], zone: Z }]
+            """).Validate(D878));
+    }
+
+    [Fact]
+    public void The_gmrs_power_classes_apply_to_hand_written_channels_too()
+    {
+        // Turbo on a 462 interstitial is a 7 W transmission in a 5 W class.
+        AssertError("""
+            channels: [{ name: A, rx: 462.5625, power: turbo, radios: [d878uv], zone: Z }]
+            """, D878, "D9 violation");
+        // ...and a 467 interstitial is capped harder still.
+        AssertError("""
+            channels: [{ name: A, rx: 467.5625, power: high, radios: [d878uv], zone: Z }]
+            """, D878, "D9 violation");
+        // NOAA never transmits, whoever wrote the channel.
+        AssertError("""
+            channels: [{ name: A, rx: 162.55, radios: [d878uv], zone: Z }]
+            """, D878, "I4 violation");
+    }
+
+    [Fact]
+    public void Only_the_channels_targeting_this_radio_are_checked()
+    {
+        // 12 characters: fits the AnyTone's 16-wide display, not the UV-5R's 7 — and the
+        // UV-5R must not complain about a channel that was never addressed to it.
+        var set = Load("""
+            channels:
+              - name: Fort Collins
+                rx: 146.52
+                radios: [d878uv]
+                zone: Z
+            """);
+        Assert.Empty(set.Validate(Uv5r));       // not addressed to it
+        Assert.Empty(set.Validate(D878));
+        Assert.Empty(set.For("uv5r"));
+        Assert.Single(set.For("d878uv"));
+    }
+
+    [Fact]
+    public void Materialise_clamps_power_and_honours_transmit_enable()
+    {
+        var set = Load("""
+            channels:
+              - name: A
+                rx: 146.52
+                txEnabled: false
+                radios: [all]
+              - name: B
+                rx: 146.54
+                radios: [all]
+            """);
+        var a = UserChannelSet.Materialise(set.Channels[0], Uv5r, null);
+        Assert.Equal(TxPermit.Inhibited, a.TxPermit);
+        var b = UserChannelSet.Materialise(set.Channels[1], Uv5r, null);
+        Assert.Equal(TxPermit.Allowed, b.TxPermit);
+        Assert.Equal(PowerLevel.High, b.Power);          // the default, as this radio spells it
+    }
+}
+
+/// <summary>How user channels merge into a generated plug. [spec §6.3.6]</summary>
+public class UserChannelMergeTests
+{
+    private static readonly string[] Known = ["d878uv", "dm32uv", "uv5r"];
+    private static readonly RadioCapabilities Dm32 = Dm32uvCodec.Instance.Capabilities;
+    private static readonly RadioCapabilities Uv5r = Uv5rCodec.Instance.Capabilities;
+
+    private static List<Repeater> Repeaters() =>
+    [
+        new Repeater
+        {
+            Callsign = "W0UPS", Output = Frequency.FromMHz(145.115m), Input = Frequency.FromMHz(144.515m),
+            Mode = RepeaterMode.Fm, UplinkTone = SelectiveCall.Ctcss(100.0m),
+            City = "Fort Collins", Lat = 40.57, Lon = -105.09, DistanceKm = 5,
+        },
+        new Repeater
+        {
+            Callsign = "N0DMR", Output = Frequency.FromMHz(448.775m), Input = Frequency.FromMHz(443.775m),
+            Mode = RepeaterMode.Dmr, ColorCode = 2, DmrId = 310999,
+            City = "Loveland", Lat = 40.4, Lon = -105.07, DistanceKm = 15,
+            StaticTalkgroups = { (310815, 2) },
+        },
+    ];
+
+    private static BuildResult Build(string yaml, RadioCapabilities? caps = null, bool gmrsTx = true)
+    {
+        caps ??= Dm32;
+        var set = UserChannelSet.LoadText(yaml, Known, "test.yaml");
+        Assert.Empty(set.Validate(caps));
+        var builder = new CodeplugBuilder(caps, new GeneralSettings { RadioId = 3217632, Callsign = "TEST" });
+        return builder.Build(Repeaters(), BuildProfile.ColoradoDefault(),
+                             new GmrsPolicy(gmrsTx, "2026-08-01T00:00:00Z"), set);
+    }
+
+    [Fact]
+    public void A_channel_naming_an_existing_zone_joins_it_rather_than_making_a_second_one()
+    {
+        // The case that motivated this: a personal GMRS channel with its own tones, wanted in
+        // the same GMRS zone as the standard tone-free ones.
+        var plug = Build("""
+            channels:
+              - name: Work 5
+                rx: 462.6625
+                txTone: D023N
+                rxTone: D023N
+                radios: [all]
+                zone: GMRS
+            """).Codeplug;
+
+        var gmrs = Assert.Single(plug.Zones.Where(z => z.Name == "GMRS"));
+        Assert.Contains("Work 5", gmrs.ChannelNames);
+        Assert.Contains("GMRS 1", gmrs.ChannelNames);
+        Assert.Contains("GMRS 22", gmrs.ChannelNames);
+    }
+
+    [Fact]
+    public void Zone_matching_ignores_case_so_gmrs_is_the_GMRS_zone()
+    {
+        var plug = Build("""
+            channels:
+              - name: Work 5
+                rx: 462.6625
+                txTone: D023N
+                radios: [all]
+                zone: gmrs
+            """).Codeplug;
+
+        var gmrs = Assert.Single(plug.Zones.Where(z => z.Name.Equals("GMRS", StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal("GMRS", gmrs.Name);          // canonical spelling survives
+        Assert.Contains("Work 5", gmrs.ChannelNames);
+    }
+
+    [Fact]
+    public void A_channel_can_join_a_generated_city_zone()
+    {
+        var plug = Build("""
+            channels:
+              - name: FC Simplex
+                rx: 146.520
+                radios: [all]
+                zone: Fort Collins
+            """).Codeplug;
+
+        var fc = Assert.Single(plug.Zones.Where(z => z.Name == "Fort Collins"));
+        Assert.Contains("FC Simplex", fc.ChannelNames);
+        Assert.Contains("W0UPS", fc.ChannelNames);        // the generated repeater is still there
+    }
+
+    [Fact]
+    public void A_zone_of_your_own_sorts_after_GMRS_and_before_the_towns()
+    {
+        var plug = Build("""
+            channels:
+              - name: Family
+                rx: 146.550
+                radios: [all]
+                zone: Personal
+            """).Codeplug;
+
+        var order = plug.Zones.Select(z => z.Name).ToList();
+        Assert.Equal("GMRS", order[0]);
+        Assert.Equal("Personal", order[1]);
+        Assert.True(order.IndexOf("Personal") < order.IndexOf("Fort Collins"));
+        Assert.Equal("NOAA WX", order[^1]);
+    }
+
+    [Fact]
+    public void Your_channels_take_the_first_memory_slots()
+    {
+        var plug = Build("""
+            channels:
+              - name: Mine A
+                rx: 146.550
+                radios: [all]
+                zone: Personal
+              - name: Mine B
+                rx: 146.560
+                radios: [all]
+                zone: Personal
+            """).Codeplug;
+
+        Assert.Equal("Mine A", plug.Channels[0].Name);
+        Assert.Equal("Mine B", plug.Channels[1].Name);
+    }
+
+    [Fact]
+    public void Your_name_wins_a_collision_and_the_standard_channel_says_so()
+    {
+        var result = Build("""
+            channels:
+              - name: GMRS 5
+                rx: 462.6625
+                txTone: D023N
+                radios: [all]
+                zone: GMRS
+            """);
+        var plug = result.Codeplug;
+
+        // Exactly one "GMRS 5", and it is the one with the tone on it.
+        var mine = Assert.Single(plug.Channels.Where(c => c.Name == "GMRS 5"));
+        Assert.Equal(SelectiveCall.Parse("D023N"), ((AnalogChannel)mine).TxTone);
+        Assert.Contains(result.Notes, n => n.Contains("Standard GMRS 5 not generated"));
+    }
+
+    [Fact]
+    public void A_dmr_channel_reuses_the_contact_that_already_holds_its_talkgroup_id()
+    {
+        var result = Build("""
+            channels:
+              - name: My Colorado
+                rx: 447.325
+                offset: -5 MHz
+                dmr:
+                  colorCode: 1
+                  timeSlot: 1
+                  talkgroup: { name: CO Statewide, id: 3108 }
+                radios: [all]
+                zone: Personal
+            """);
+        var plug = result.Codeplug;
+
+        // 3108 is the profile's "Colorado"; a second contact for the same ID would make the
+        // radio's caller display depend on which one it found first.
+        Assert.Single(plug.Contacts.Where(c => c.DmrId == 3108));
+        var ch = (DigitalChannel)plug.Channels.Single(c => c.Name == "My Colorado");
+        Assert.Equal("Colorado", ch.TxContactName);
+        Assert.Contains(result.Notes, n => n.Contains("already in the contact list as 'Colorado'"));
+    }
+
+    [Fact]
+    public void A_new_talkgroup_becomes_a_new_contact_under_the_name_you_gave_it()
+    {
+        var plug = Build("""
+            channels:
+              - name: Regional
+                rx: 447.325
+                offset: -5 MHz
+                dmr:
+                  colorCode: 1
+                  timeSlot: 1
+                  talkgroup: { name: Rocky Mtn, id: 31088 }
+                radios: [all]
+                zone: Personal
+            """).Codeplug;
+
+        var contact = Assert.Single(plug.Contacts.Where(c => c.DmrId == 31088));
+        Assert.Equal("Rocky Mtn", contact.Name);
+        Assert.Equal(CallType.Group, contact.Type);
+    }
+
+    [Fact]
+    public void A_dmr_channel_is_dropped_with_a_note_on_an_analog_only_radio()
+    {
+        // `radios: [all]` includes the UV-5R; rather than refusing the whole build, the
+        // channel it cannot represent is skipped and said out loud.
+        var set = UserChannelSet.LoadText("""
+            channels:
+              - name: TG
+                rx: 447.325
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: A, id: 3108 } }
+                radios: [all]
+              - name: Simplex
+                rx: 146.520
+                radios: [all]
+            """, Known, "test.yaml");
+        var builder = new CodeplugBuilder(Uv5r, new GeneralSettings());
+        var result = builder.Build(Repeaters(), BuildProfile.ColoradoDefault(),
+                                   new GmrsPolicy(true, "2026-08-01T00:00:00Z"), set);
+
+        Assert.DoesNotContain(result.Codeplug.Channels, c => c.Name == "TG");
+        Assert.Contains(result.Codeplug.Channels, c => c.Name == "Simplex");
+        Assert.Contains(result.Notes, n => n.Contains("analog-only"));
+        Assert.Empty(result.Codeplug.Contacts);
+    }
+
+    [Fact]
+    public void A_merged_plug_still_validates_clean()
+    {
+        var result = Build("""
+            channels:
+              - name: Work 5
+                rx: 462.6625
+                txTone: D023N
+                radios: [all]
+                zone: GMRS
+              - name: FC Simplex
+                rx: 146.520
+                radios: [all]
+                zone: Fort Collins
+              - name: My Colorado
+                rx: 447.325
+                offset: -5 MHz
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: CO Statewide, id: 3108 } }
+                radios: [all]
+                zone: Personal
+              - name: Listen Only
+                rx: 156.800
+                txEnabled: false
+                radios: [all]
+                zone: Personal
+            """);
+        Assert.Empty(CodeplugValidator.Validate(result.Codeplug, Dm32));
+    }
+
+    [Fact]
+    public void A_channel_in_a_zone_picks_up_that_zones_scan_list()
+    {
+        var plug = Build("""
+            channels:
+              - name: Work 5
+                rx: 462.6625
+                txTone: D023N
+                radios: [all]
+                zone: GMRS
+            """).Codeplug;
+
+        var ch = plug.Channels.Single(c => c.Name == "Work 5");
+        var gmrsList = plug.ScanLists.Single(s => s.Name.StartsWith("GMRS", StringComparison.Ordinal));
+        Assert.Equal(gmrsList.Name, ch.ScanListName);
+        Assert.Contains("Work 5", gmrsList.ChannelNames);
+    }
+
+    [Fact]
+    public void Nothing_changes_when_no_channel_file_is_supplied()
+    {
+        var builder = new CodeplugBuilder(Dm32, new GeneralSettings { RadioId = 3217632, Callsign = "TEST" });
+        var without = builder.Build(Repeaters(), BuildProfile.ColoradoDefault(),
+                                    new GmrsPolicy(true, "2026-08-01T00:00:00Z"));
+        var withEmpty = builder.Build(Repeaters(), BuildProfile.ColoradoDefault(),
+                                      new GmrsPolicy(true, "2026-08-01T00:00:00Z"), UserChannelSet.Empty);
+
+        Assert.Equal(without.Codeplug.Channels.Select(c => c.Name),
+                     withEmpty.Codeplug.Channels.Select(c => c.Name));
+        Assert.Equal(without.Codeplug.Zones.Select(z => z.Name),
+                     withEmpty.Codeplug.Zones.Select(z => z.Name));
+    }
+}

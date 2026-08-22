@@ -23,14 +23,36 @@ public static class BuildCommand
         var noNoaa = new Option<bool>("--no-noaa");
         var offline = new Option<bool>("--offline");
         var outOpt = new Option<string?>("--out") { Description = "Also write generated.yaml here" };
+        var channelsOpt = new Option<string[]>("--channels")
+        {
+            Description = "Your own channel file(s) to merge in " +
+                          "(default: ~/Plugmatic/config/channels.yaml if it exists)",
+            AllowMultipleArgumentsPerToken = true,
+        };
+        var noUserChannels = new Option<bool>("--no-channels")
+        { Description = "Ignore the default channel file for this build" };
 
         var cmd = new Command("build", "Build a codeplug for a location (no hardware)");
-        foreach (var o in new Option[] { location, format, radio, profileOpt, radius, noNoaa, offline, outOpt })
+        foreach (var o in new Option[] { location, format, radio, profileOpt, radius, noNoaa, offline,
+                                         outOpt, channelsOpt, noUserChannels })
             cmd.Options.Add(o);
         cmd.SetAction(async (pr, ct) =>
         {
             var def = Common.Resolve(pr.GetValue(radio));
             var profile = LoadProfile(pr.GetValue(profileOpt));
+
+            // Load and check the operator's own channels before anything slow happens: a typo
+            // in the file should not cost a provider fetch to discover.
+            var channelFiles = pr.GetValue(noUserChannels)
+                ? []
+                : ChannelsCommand.ResolveFiles(pr.GetValue(channelsOpt));
+            var userChannels = ChannelsCommand.Load(channelFiles);
+            var userErrors = userChannels.Validate(def.Codec.Capabilities);
+            if (userErrors.Count > 0)
+                throw new CliError(
+                    $"{userErrors.Count} problem(s) with your channels on {def.Model}:\n  "
+                    + string.Join("\n  ", userErrors)
+                    + "\n\nCheck the whole file with: plugmatic channels check", 1);
             if (pr.GetValue(noNoaa)) profile.Noaa = false;
             var radiusText = pr.GetValue(radius) ?? $"{profile.RadiusMi}mi";
 
@@ -47,7 +69,7 @@ public static class BuildCommand
 
                 var (gmrsEnabled, ack) = GmrsPolicyStore.Get();
                 var builder = new CodeplugBuilder(def.Codec.Capabilities);   // settings read from config
-                var result = builder.Build(repeaters, profile, new GmrsPolicy(gmrsEnabled, ack));
+                var result = builder.Build(repeaters, profile, new GmrsPolicy(gmrsEnabled, ack), userChannels);
 
                 var errors = CodeplugValidator.Validate(result.Codeplug, def.Codec.Capabilities);
                 if (errors.Count > 0)
@@ -74,6 +96,13 @@ public static class BuildCommand
                 };
                 run.Extra["gmrs"] = new System.Text.Json.Nodes.JsonObject
                 { ["txEnabled"] = gmrsEnabled, ["acknowledgedUtc"] = ack };
+                // Recorded so a run can be traced back to the channel file it was built from.
+                run.Extra["userChannels"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["files"] = new System.Text.Json.Nodes.JsonArray(
+                        [.. channelFiles.Select(f => System.Text.Json.Nodes.JsonValue.Create(f))]),
+                    ["count"] = userChannels.For(def.Model).Count,
+                };
 
                 var p = result.Codeplug;
                 Console.WriteLine($"\nGenerated: {p.Channels.Count} channels " +

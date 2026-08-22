@@ -41,6 +41,8 @@ public sealed class Uv5rCodec : IRadioCodec
         SupportsDigital = false,
         // Two steps, not four. Nominal figures for the UV-5RA. [format §2.2]
         PowerSteps = [new(PowerLevel.Low, 1m), new(PowerLevel.High, 4m)],
+        // No polarity bit has been found in the channel record; refusing beats guessing.
+        SupportsInvertedDcs = false,
     };
 
     // ------------------------------------------------------------------ decode
