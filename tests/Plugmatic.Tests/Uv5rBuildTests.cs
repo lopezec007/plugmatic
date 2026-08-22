@@ -99,18 +99,33 @@ public class Uv5rBuildTests
     }
 
     [Fact]
-    public void Noaa_stays_receive_only_and_the_467_gmrs_interstitials_do_too()
+    public void Noaa_stays_receive_only_whatever_the_gmrs_acknowledgment_says()
     {
         var plug = Build(repeaters: 10, gmrsTx: true).Codeplug;   // even with the ack
-
         foreach (var wx in plug.Channels.Where(c => c.Name.StartsWith("WX", StringComparison.Ordinal)))
             Assert.Equal(TxPermit.Inhibited, wx.TxPermit);
+    }
 
-        // GMRS 8-14 are the 467 MHz FRS interstitials: RX-only whatever the acknowledgment says.
+    [Fact]
+    public void The_467_interstitials_transmit_at_this_radios_closest_step_to_half_a_watt()
+    {
+        var plug = Build(repeaters: 10, gmrsTx: true).Codeplug;
+        var expected = Caps.PowerNearestWatts(0.5m);
         for (int n = 8; n <= 14; n++)
-            Assert.Equal(TxPermit.Inhibited,
-                         plug.Channels.Single(c => c.Name == $"GMRS {n}").TxPermit);
+        {
+            var ch = plug.Channels.Single(c => c.Name == $"GMRS {n}");
+            Assert.Equal(TxPermit.Allowed, ch.TxPermit);
+            Assert.Equal(expected, ch.Power);
+        }
         Assert.Equal(TxPermit.Allowed, plug.Channels.Single(c => c.Name == "GMRS 1").TxPermit);
+    }
+
+    [Fact]
+    public void Without_the_acknowledgment_every_gmrs_channel_stays_receive_only()
+    {
+        var plug = Build(repeaters: 10, gmrsTx: false).Codeplug;
+        foreach (var ch in plug.Channels.Where(c => c.Name.StartsWith("GMRS", StringComparison.Ordinal)))
+            Assert.Equal(TxPermit.Inhibited, ch.TxPermit);
     }
 
     [Fact]
@@ -154,5 +169,49 @@ public class PowerLevelMappingTests
         var interstitial = plug.Channels.Single(c => c.Name == "GMRS 1");
         Assert.Equal(PowerLevel.Low, interstitial.Power);
         Assert.Equal(PowerLevel.High, plug.Channels.Single(c => c.Name == "GMRS 15").Power);
+    }
+}
+
+/// <summary>
+/// Choosing a power step by wattage. The rule is *closest to the target*, not lowest — a
+/// radio with both 0.5 W and 0.05 W steps must pick 0.5 W for a 0.5 W channel.
+/// </summary>
+public class PowerByWattageTests
+{
+    private static RadioCapabilities With(params TxPowerStep[] steps) =>
+        Uv5rCodec.Instance.Capabilities with { PowerSteps = steps };
+
+    [Fact]
+    public void A_radio_whose_minimum_is_above_the_target_uses_its_lowest_step()
+    {
+        var caps = With(new(PowerLevel.Low, 1m), new(PowerLevel.High, 4m));
+        Assert.Equal(PowerLevel.Low, caps.PowerNearestWatts(0.5m));
+    }
+
+    [Fact]
+    public void A_radio_that_straddles_the_target_picks_the_closest_not_the_lowest()
+    {
+        // The case this rule exists for: 0.5 W is exact, 0.05 W is ten times too quiet.
+        var caps = With(new(PowerLevel.Low, 0.05m), new(PowerLevel.Medium, 0.5m),
+                        new(PowerLevel.High, 5m));
+        Assert.Equal(PowerLevel.Medium, caps.PowerNearestWatts(0.5m));
+        Assert.Equal(PowerLevel.Low, caps.PowerNearestWatts(0.05m));
+        Assert.Equal(PowerLevel.High, caps.PowerNearestWatts(5m));
+    }
+
+    [Fact]
+    public void Each_shipped_radio_resolves_half_a_watt_to_its_lowest_step_today()
+    {
+        // True of all three radios here — none goes below 1 W — but asserted through the
+        // wattage rule rather than by assuming "lowest", so a future radio changes the answer
+        // rather than breaking the invariant.
+        foreach (var caps in new[]
+        {
+            Uv5rCodec.Instance.Capabilities,
+            Plugmatic.Radios.D878uv.Format.D878uvCodec.Instance.Capabilities,
+            Plugmatic.Radios.Dm32uv.Format.Dm32uvCodec.Instance.Capabilities,
+        })
+            Assert.Equal(caps.PowerSteps.OrderBy(s => s.Watts).First().Level,
+                         caps.PowerNearestWatts(0.5m));
     }
 }

@@ -27,7 +27,14 @@ public sealed class Dm32uvCodec : IRadioCodec
         [
             new BandRange(Frequency.FromMHz(136), Frequency.FromMHz(174)),   // VHF [format: qdmr limits]
             new BandRange(Frequency.FromMHz(400), Frequency.FromMHz(480)),   // UHF
-        ]);
+        ])
+    {
+        // Nominal DM-32UV steps; used only to choose between them.
+        PowerSteps =
+        [
+            new(PowerLevel.Low, 1m), new(PowerLevel.Medium, 2.5m), new(PowerLevel.High, 5m),
+        ],
+    };
 
     /// <summary>Volatile virtual ranges masked by Compare(); populated at ladder step 2. [format §14]</summary>
     public static readonly List<(uint Start, uint End)> VolatileRanges = [];

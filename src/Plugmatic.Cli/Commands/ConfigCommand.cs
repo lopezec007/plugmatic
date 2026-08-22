@@ -20,8 +20,10 @@ public static class ConfigCommand
           3. You understand this device is not FCC-certified for GMRS and using it
              to transmit on GMRS may itself violate Part 95E equipment rules.
 
-        467 MHz interstitial channels (FRS 8-14) remain receive-only regardless of
-        this acknowledgment (0.5 W ERP / integrated-antenna requirement cannot be met).
+        467 MHz interstitial channels (FRS 8-14) transmit at whichever of this radio's
+        power steps is closest to the 0.5 W they are rated for, which on most radios is
+        their lowest. They are enabled so that you can answer emergency traffic; the
+        equipment does not meet the Part 95E limits for routine use on them.
         """;
 
     public static Command Build()

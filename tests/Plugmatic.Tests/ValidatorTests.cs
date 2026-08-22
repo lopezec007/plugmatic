@@ -24,8 +24,13 @@ public class ValidatorTests
         Assert.Contains(errors, e => e.Contains("I4") && e.Contains("NOAA"));
     }
 
+    /// <summary>
+    /// D9 as revised 2026-08-22: a 467 interstitial may transmit, but never above the step
+    /// closest to the 0.5 W it is rated for. Enabling transmit is the operator's call;
+    /// transmitting on FRS at the radio's maximum is not something they can do by accident.
+    /// </summary>
     [Fact]
-    public void I4_467_interstitial_must_be_rx_only()
+    public void D9_467_interstitial_may_not_transmit_above_its_rated_power()
     {
         var plug = CodecRoundTripTests.SampleIr();
         plug.Channels.Add(new AnalogChannel
@@ -33,10 +38,26 @@ public class ValidatorTests
             Name = "GMRS 8",
             RxFrequency = Frequency.FromMHz(467.5625m),
             TxFrequency = Frequency.FromMHz(467.5625m),
-            TxPermit = TxPermit.Allowed,     // must be flagged regardless of GMRS ack (D9)
+            TxPermit = TxPermit.Allowed,
+            Power = PowerLevel.High,                       // above the 0.5 W step
         });
         var errors = CodeplugValidator.Validate(plug, Caps);
-        Assert.Contains(errors, e => e.Contains("I4") && e.Contains("467"));
+        Assert.Contains(errors, e => e.Contains("D9") && e.Contains("467"));
+    }
+
+    [Fact]
+    public void D9_467_interstitial_at_its_rated_power_is_accepted()
+    {
+        var plug = CodecRoundTripTests.SampleIr();
+        plug.Channels.Add(new AnalogChannel
+        {
+            Name = "GMRS 8",
+            RxFrequency = Frequency.FromMHz(467.5625m),
+            TxFrequency = Frequency.FromMHz(467.5625m),
+            TxPermit = TxPermit.Allowed,
+            Power = Caps.PowerNearestWatts(0.5m),
+        });
+        Assert.DoesNotContain(CodeplugValidator.Validate(plug, Caps), e => e.Contains("D9"));
     }
 
     [Fact]

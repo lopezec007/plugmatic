@@ -21,10 +21,17 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         [(1, 462.5625m), (2, 462.5875m), (3, 462.6125m), (4, 462.6375m),
          (5, 462.6625m), (6, 462.6875m), (7, 462.7125m)];
 
-    /// <summary>467 interstitials FRS 8-14 — always RX-only (D9).</summary>
+    /// <summary>
+    /// 467 MHz interstitials, FRS 8-14. Transmit follows the GMRS acknowledgment like every
+    /// other GMRS channel, at whichever of the radio's steps is closest to the 0.5 W the
+    /// channels are rated for. [D9, revised 2026-08-22]
+    /// </summary>
     private static readonly (int Num, decimal MHz)[] Gmrs467Interstitial =
         [(8, 467.5625m), (9, 467.5875m), (10, 467.6125m), (11, 467.6375m),
          (12, 467.6625m), (13, 467.6875m), (14, 467.7125m)];
+
+    /// <summary>What FRS 8-14 are rated for. Not necessarily any radio's lowest step. [D9]</summary>
+    private const decimal Gmrs467Watts = 0.5m;
 
     private static readonly (string Name, decimal MHz)[] NoaaChannels =
         [("NOAA WX1", 162.550m), ("NOAA WX2", 162.400m), ("NOAA WX3", 162.475m),
@@ -154,8 +161,8 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     caps.NearestPower(PowerLevel.Medium), wide: true, caps.MaxNameLength);            // 5 W ERP class: never High
             foreach (var (num, mhz) in Gmrs467Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
-                    TxPermit.Inhibited,                        // D9: always RX-only
-                    caps.NearestPower(PowerLevel.Low), wide: false, caps.MaxNameLength);              // narrow 12.5 kHz
+                    gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
+                    caps.PowerNearestWatts(Gmrs467Watts), wide: false, caps.MaxNameLength);   // narrow 12.5 kHz
             foreach (var (num, mhz) in GmrsMain)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
@@ -201,6 +208,9 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             }
             if (!gmrs.TxEnabled)
                 notes.Add("GMRS channels are RX-only (enable with: plugmatic config gmrs-tx enable).");
+            else
+                notes.Add($"GMRS 8-14 (467 MHz, rated {Gmrs467Watts} W) transmit at this radio's " +
+                          $"closest step: {caps.PowerNearestWatts(Gmrs467Watts)}.");
         }
 
         // ---- NOAA (D10, I4 by construction) ----

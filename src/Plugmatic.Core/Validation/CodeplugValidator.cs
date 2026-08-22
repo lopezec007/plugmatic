@@ -4,7 +4,8 @@ namespace Plugmatic.Core.Validation;
 
 /// <summary>
 /// Pre-encode validation — hard-fail with a readable report; no silent truncation. [spec §6.3.5]
-/// Enforces I4 (NOAA + 467-interstitial TxInhibited) and structural integrity.
+/// Enforces I4 (NOAA always TxInhibited), D9 (467 interstitials capped at their rated power)
+/// and structural integrity.
 /// GMRS class conformance (I5) is asserted by the builder and re-checked here.
 /// </summary>
 public static class CodeplugValidator
@@ -15,7 +16,7 @@ public static class CodeplugValidator
     public static readonly ulong[] NoaaFrequenciesHz =
         [162_550_000, 162_400_000, 162_475_000, 162_425_000, 162_450_000, 162_500_000, 162_525_000];
 
-    /// <summary>467 MHz interstitials (FRS 8–14) — always RX-only (D9).</summary>
+    /// <summary>467 MHz interstitials (FRS 8–14). [D9]</summary>
     public static readonly ulong[] Gmrs467InterstitialsHz =
         [467_562_500, 467_587_500, 467_612_500, 467_637_500, 467_662_500, 467_687_500, 467_712_500];
 
@@ -127,8 +128,15 @@ public static class CodeplugValidator
         {
             if (NoaaFrequenciesHz.Contains(ch.RxFrequency.Hz) && ch.TxPermit != TxPermit.Inhibited)
                 Err($"I4 violation: NOAA channel '{ch.Name}' must be RX-only");
-            if (Gmrs467InterstitialsHz.Contains(ch.RxFrequency.Hz) && ch.TxPermit != TxPermit.Inhibited)
-                Err($"I4 violation: 467-interstitial channel '{ch.Name}' must be RX-only (D9)");
+            // D9 (revised 2026-08-22): these may transmit, but never above the step closest to
+            // the 0.5 W they are rated for. The operator can enable transmit; the operator
+            // cannot end up transmitting on FRS at the radio's maximum by accident.
+            if (Gmrs467InterstitialsHz.Contains(ch.RxFrequency.Hz)
+                && ch.TxPermit != TxPermit.Inhibited
+                && ch.Power != caps.PowerNearestWatts(0.5m))
+                Err($"D9 violation: 467-interstitial channel '{ch.Name}' transmits at {ch.Power}; " +
+                    $"these are rated 0.5 W, so this radio's closest step is " +
+                    $"{caps.PowerNearestWatts(0.5m)}");
         }
 
         // DMR ID sanity

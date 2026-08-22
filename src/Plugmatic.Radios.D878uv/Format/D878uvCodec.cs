@@ -28,7 +28,15 @@ public sealed class D878uvCodec : IRadioCodec
         [
             new BandRange(Frequency.FromMHz(136), Frequency.FromMHz(174)),
             new BandRange(Frequency.FromMHz(400), Frequency.FromMHz(480)),
-        ]);
+        ])
+    {
+        // Nominal AT-D878UVII+ steps; used only to choose between them. [format §3]
+        PowerSteps =
+        [
+            new(PowerLevel.Low, 1m), new(PowerLevel.Medium, 2.5m),
+            new(PowerLevel.High, 5m), new(PowerLevel.Turbo, 7m),
+        ],
+    };
 
     /// <summary>
     /// Encodes over a base image (the same-run pre-write read, which D7 always provides).

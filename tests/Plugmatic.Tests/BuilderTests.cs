@@ -94,9 +94,11 @@ public class BuilderTests
         Assert.Equal(TxPermit.Allowed, g1.TxPermit);
         Assert.Equal(PowerLevel.Medium, g1.Power);
 
-        // 467 interstitials (8-14): always RX-only (D9), narrow.
+        // 467 interstitials (8-14): transmit like the rest once acknowledged, but at the step
+        // closest to their 0.5 W rating, and still narrow. [D9, revised]
         var g8 = (AnalogChannel)plug.FindChannel("GMRS 8")!;
-        Assert.Equal(TxPermit.Inhibited, g8.TxPermit);
+        Assert.Equal(TxPermit.Allowed, g8.TxPermit);
+        Assert.Equal(Caps.PowerNearestWatts(0.5m), g8.Power);
         Assert.False(g8.WideBandwidth);
 
         // Main channels (15-22): TX allowed at High.
