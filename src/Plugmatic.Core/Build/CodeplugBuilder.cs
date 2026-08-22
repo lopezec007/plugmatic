@@ -52,23 +52,39 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                       "Enable DMR transmit with: plugmatic config set dmr.id <your id>");
 
         // Contacts from profile talkgroups (in profile order: TX-contact slots stay <= 255).
-        foreach (var tg in profile.Talkgroups)
+        // Contacts and group lists are DMR constructs; an analog-only radio has nowhere to
+        // put them and the validator rejects the plug if they exist.
+        foreach (var tg in caps.SupportsDigital ? profile.Talkgroups : [])
             plug.Contacts.Add(new Contact
             {
-                Name = Fit(tg.Name, 16),
+                Name = Fit(tg.Name, caps.MaxNameLength),
                 Type = tg.Private ? CallType.Private : CallType.Group,
                 DmrId = tg.Id,
             });
 
-        var groupTgs = profile.Talkgroups.Where(t => !t.Private).ToList();
+        var groupTgs = caps.SupportsDigital
+            ? profile.Talkgroups.Where(t => !t.Private).ToList()
+            : [];
         if (groupTgs.Count > 0)
             plug.RxGroupLists.Add(new RxGroupList
             {
                 Name = Fit("RX All", 11),
-                ContactNames = groupTgs.Select(t => Fit(t.Name, 16)).Take(caps.MaxContactsPerGroupList).ToList(),
+                ContactNames = groupTgs.Select(t => Fit(t.Name, caps.MaxNameLength))
+                                       .Take(caps.MaxContactsPerGroupList).ToList(),
             });
 
         var ordered = repeaters.OrderBy(r => r.DistanceKm).ToList();
+
+        // Channel budget. On a radio with room to spare this never bites; on a 128-channel
+        // one it decides what survives. Repeaters are nearest-first, so the budget truncates
+        // the far ones — but the fixed GMRS and NOAA channels are reserved up front, because
+        // "the standard frequencies are in there" should not depend on how many repeaters
+        // happen to be in range.
+        int budget = Math.Min(caps.MaxChannels, profile.MaxChannels);
+        int reserved = (profile.Gmrs ? Gmrs462Interstitial.Length + Gmrs467Interstitial.Length + GmrsMain.Length : 0)
+                     + (profile.Noaa ? NoaaChannels.Length : 0);
+        int repeaterBudget = Math.Max(0, budget - reserved);
+        bool RepeaterRoom() => plug.Channels.Count < repeaterBudget;
 
         // Provider data sometimes carries corrupt offsets (e.g. +600 MHz); a repeater whose
         // input we cannot transmit on is skipped with a note — never silently.
@@ -83,9 +99,10 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         if (profile.AnalogHam)
             foreach (var r in ordered.Where(r => r.Service == RepeaterService.Ham && r.Mode != RepeaterMode.Dmr && UsableInput(r)))
             {
+                if (!RepeaterRoom()) break;
                 var ch = new AnalogChannel
                 {
-                    Name = AnalogName(profile, r, names),
+                    Name = AnalogName(profile, r, names, caps.MaxNameLength),
                     RxFrequency = r.Output,
                     TxFrequency = r.Input,
                     Power = PowerLevel.High,
@@ -100,17 +117,18 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             }
 
         // ---- Ham DMR: one channel per (repeater x talkgroup) ----
-        if (profile.DigitalHam)
+        if (profile.DigitalHam && caps.SupportsDigital)
             foreach (var r in ordered.Where(r => r.Service == RepeaterService.Ham && r.Mode != RepeaterMode.Fm && UsableInput(r)))
             {
                 var slots = TalkgroupsFor(r, profile);
                 foreach (var (tg, slot) in slots)
                 {
-                    var contactName = EnsureContact(plug, tg, notes);
+                    if (!RepeaterRoom()) break;
+                    var contactName = EnsureContact(plug, tg, caps.MaxNameLength, notes);
                     if (contactName is null) continue;
                     var ch = new DigitalChannel
                     {
-                        Name = DigitalName(profile, r, contactName, names),
+                        Name = DigitalName(profile, r, contactName, names, caps.MaxNameLength),
                         RxFrequency = r.Output,
                         TxFrequency = r.Input,
                         TxPermit = dmrTxAllowed ? TxPermit.Allowed : TxPermit.Inhibited,
@@ -129,19 +147,19 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // ---- GMRS (D8/D9, I5 by construction) ----
         if (profile.Gmrs)
         {
-            var gmrsZone = GetZone(zones, "GMRS");
+            var gmrsZone = GetZone(zones, "GMRS", caps.MaxNameLength);
             foreach (var (num, mhz) in Gmrs462Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    PowerLevel.Medium, wide: true);            // 5 W ERP class: never High
+                    PowerLevel.Medium, wide: true, caps.MaxNameLength);            // 5 W ERP class: never High
             foreach (var (num, mhz) in Gmrs467Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     TxPermit.Inhibited,                        // D9: always RX-only
-                    PowerLevel.Low, wide: false);              // narrow 12.5 kHz
+                    PowerLevel.Low, wide: false, caps.MaxNameLength);              // narrow 12.5 kHz
             foreach (var (num, mhz) in GmrsMain)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    PowerLevel.High, wide: true);              // 50 W class -> radio max
+                    PowerLevel.High, wide: true, caps.MaxNameLength);              // 50 W class -> radio max
 
             var gmrsRepeaters = ordered.Where(r => r.Service == RepeaterService.Gmrs).ToList();
             // Two GMRS repeaters on the same channel with the same uplink tone are the same
@@ -159,6 +177,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     notes.Add($"GMRS repeater {r.Callsign} output {r.Output} not a GMRS main channel; skipped.");
                     continue;
                 }
+                if (!RepeaterRoom()) break;
                 if (!gmrsSeen.Add((r.Output.Hz, r.UplinkTone.ToString())))
                 {
                     notes.Add($"GMRS R{main.Num} {r.Callsign}: another repeater already uses that " +
@@ -167,7 +186,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 }
                 var ch = new AnalogChannel
                 {
-                    Name = Unique($"GMRS R{main.Num} {r.Callsign}".TrimEnd(), names, r),
+                    Name = Unique($"GMRS R{main.Num} {r.Callsign}".TrimEnd(), names, caps.MaxNameLength, r),
                     RxFrequency = r.Output,
                     TxFrequency = r.Output + 5_000_000,        // +5.000 MHz repeater input [spec §6.3.3]
                     TxPermit = gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
@@ -187,12 +206,16 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // ---- NOAA (D10, I4 by construction) ----
         if (profile.Noaa)
         {
-            var wxZone = GetZone(zones, CodeplugValidator.NoaaZoneName);
+            var wxZone = GetZone(zones, CodeplugValidator.NoaaZoneName, caps.MaxNameLength);
             foreach (var (name, mhz) in NoaaChannels)
             {
+                // "NOAA WX3" does not fit a 7-character field, and truncating it collapses
+                // all seven onto one name — drop the prefix instead of the number.
+                string wx = Fit(name, caps.MaxNameLength);
+                if (wx != name) wx = Fit(name.Replace("NOAA ", ""), caps.MaxNameLength);
                 var ch = new AnalogChannel
                 {
-                    Name = name,
+                    Name = wx,
                     RxFrequency = Frequency.FromMHz(mhz),
                     TxFrequency = Frequency.FromMHz(mhz),
                     TxPermit = TxPermit.Inhibited,             // I4: no acknowledgment path exists
@@ -206,14 +229,18 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         }
 
         // ---- assemble zones (split by repeater where the radio's limit forces it) ----
-        foreach (var zone in zones.Values.Where(z => z.ChannelNames.Count > 0))
+        // A radio with no zone concept keeps its channel list and nothing else; the zone
+        // names were still useful above for grouping and ordering.
+        foreach (var zone in caps.HasZones
+                     ? zones.Values.Where(z => z.ChannelNames.Count > 0)
+                     : [])
         {
             if (zone.ChannelNames.Count <= caps.MaxChannelsPerZone)
             {
                 plug.Zones.Add(zone);
                 continue;
             }
-            foreach (var part in SplitByRepeater(zone, sourceOf, caps.MaxChannelsPerZone, notes))
+            foreach (var part in SplitByRepeater(zone, sourceOf, caps.MaxChannelsPerZone, caps.MaxNameLength, notes))
                 plug.Zones.Add(part);
         }
 
@@ -318,11 +345,11 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         return capped;
     }
 
-    private static string? EnsureContact(Codeplug plug, uint tgId, List<string> notes)
+    private static string? EnsureContact(Codeplug plug, uint tgId, int nameWidth, List<string> notes)
     {
         var existing = plug.Contacts.FirstOrDefault(c => c.DmrId == tgId);
         if (existing is not null) return existing.Name;
-        var name = Fit($"TG{tgId}", 16);
+        var name = Fit($"TG{tgId}", nameWidth);
         if (plug.Contacts.Count >= 250)
         {
             notes.Add($"Contact table budget reached; talkgroup {tgId} skipped.");
@@ -344,7 +371,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
     /// happen with the profile's talkgroup cap but is not worth crashing over.
     /// </summary>
     private static List<Zone> SplitByRepeater(
-        Zone zone, Dictionary<string, string> sourceOf, int limit, List<string> notes)
+        Zone zone, Dictionary<string, string> sourceOf, int limit, int nameWidth, List<string> notes)
     {
         // Group channels by their repeater, keeping the zone's existing (alphabetical) order.
         var groups = new List<List<string>>();
@@ -385,11 +412,11 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // so they share a prefix and stay together in an alphabetical zone list. Trimming per
         // part instead gives "Fort Colli W0QEY" next to "Fort Coll KB0VGD".
         int longest = parts.Max(p => p.Call.Length);
-        string place = longest == 0 ? zone.Name : Fit(zone.Name, Math.Max(1, 16 - longest - 1));
+        string place = longest == 0 ? zone.Name : Fit(zone.Name, Math.Max(1, nameWidth - longest - 1));
         var named = parts
             .Select((p, i) => new Zone
             {
-                Name = Fit(p.Call.Length == 0 ? $"{zone.Name} {i + 1}" : $"{place} {p.Call}", 16),
+                Name = Fit(p.Call.Length == 0 ? $"{zone.Name} {i + 1}" : $"{place} {p.Call}", nameWidth),
                 ChannelNames = p.Channels,
             })
             .ToList();
@@ -412,26 +439,27 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
     {
         var key = profile.ZoneStrategy switch
         {
-            "by-repeater" => Fit(r.Callsign, 16),
+            "by-repeater" => Fit(r.Callsign, caps.MaxNameLength),
             "by-network" => digital ? "DMR" : "Analog",
             // One zone per place, holding both its analog and its DMR channels. Splitting
             // them produced two entries per town in the zone selector — "Estes Park" and
             // "Estes Park DMR" — with the pair separated by the whole alphabet.
-            _ => Fit(TitleCase(r.City ?? r.Callsign), 16),
+            _ => Fit(TitleCase(r.City ?? r.Callsign), caps.MaxNameLength),
         };
-        return GetZone(zones, key);
+        return GetZone(zones, key, caps.MaxNameLength);
     }
 
-    private static Zone GetZone(Dictionary<string, Zone> zones, string name)
+    private static Zone GetZone(Dictionary<string, Zone> zones, string name, int nameWidth)
     {
         if (!zones.TryGetValue(name, out var zone))
-            zones[name] = zone = new Zone { Name = Fit(name, 16) };
+            zones[name] = zone = new Zone { Name = Fit(name, nameWidth) };
         return zone;
     }
 
     private static void AddGmrs(Codeplug plug, Zone zone, HashSet<string> names, string name,
-        decimal rxMHz, decimal txMHz, TxPermit permit, PowerLevel power, bool wide)
+        decimal rxMHz, decimal txMHz, TxPermit permit, PowerLevel power, bool wide, int nameWidth)
     {
+        name = Fit(name, nameWidth);
         var ch = new AnalogChannel
         {
             Name = name,
@@ -449,7 +477,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
     /// <summary>kHz fragment of the output frequency, e.g. 448.775 MHz -> "775".</summary>
     private static string KhzFrag(Repeater r) => (r.Output.Hz % 1_000_000 / 1000).ToString("D3");
 
-    private static string AnalogName(BuildProfile profile, Repeater r, HashSet<string> taken)
+    private static string AnalogName(BuildProfile profile, Repeater r, HashSet<string> taken, int nameWidth)
     {
         switch (profile.NameStyle)
         {
@@ -461,13 +489,13 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     .Replace("{mhz}", r.Output.MHz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))
                     .Replace("{khz}", khz)
                     .Trim();
-                return Unique(name, taken, r);
+                return Unique(name, taken, nameWidth, r);
             default:   // Callsign: bare callsign; collisions disambiguated by kHz fragment
-                return Unique(r.Callsign, taken, r);
+                return Unique(r.Callsign, taken, nameWidth, r);
         }
     }
 
-    private static string DigitalName(BuildProfile profile, Repeater r, string contactName, HashSet<string> taken)
+    private static string DigitalName(BuildProfile profile, Repeater r, string contactName, HashSet<string> taken, int nameWidth)
     {
         // "TG" is dropped from raw-talkgroup pseudo-names to save screen space.
         var tg = contactName.StartsWith("TG", StringComparison.Ordinal)
@@ -475,25 +503,26 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             ? contactName[2..] : contactName;
         return profile.NameStyle switch
         {
-            ChannelNameStyle.Frequency => Unique($"{KhzFrag(r)} {contactName}", taken, r),
-            _ => Unique($"{r.Callsign} {tg}", taken, r),   // Callsign (default)
+            ChannelNameStyle.Frequency => Unique($"{KhzFrag(r)} {contactName}", taken, nameWidth, r),
+            _ => Unique($"{r.Callsign} {tg}", taken, nameWidth, r),   // Callsign (default)
         };
     }
 
-    /// <summary>Reserve a unique 16-char name: as-is, then with the kHz fragment, then ~n.</summary>
-    private static string Unique(string name, HashSet<string> taken, Repeater? r = null)
+    /// <summary>Reserve a unique name within the radio's field width: as-is, then with the
+    /// kHz fragment, then ~n.</summary>
+    private static string Unique(string name, HashSet<string> taken, int nameWidth, Repeater? r = null)
     {
-        name = Fit(name, 16);
+        name = Fit(name, nameWidth);
         if (taken.Add(name)) return name;
         if (r is not null)
         {
             var frag = KhzFrag(r);
-            var withFrag = Fit(name, 16 - frag.Length - 1) + " " + frag;
-            if (taken.Add(withFrag)) return withFrag;
+            var withFrag = Fit(name, Math.Max(1, nameWidth - frag.Length - 1)) + " " + frag;
+            if (taken.Add(withFrag)) return Fit(withFrag, nameWidth);
         }
         for (int i = 2; ; i++)
         {
-            var candidate = Fit(name, 16 - (i.ToString().Length + 1)) + "~" + i;
+            var candidate = Fit(name, Math.Max(1, nameWidth - (i.ToString().Length + 1))) + "~" + i;
             if (taken.Add(candidate)) return candidate;
         }
     }

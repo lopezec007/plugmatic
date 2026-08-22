@@ -26,6 +26,7 @@
     <ProjectReference Include="..\..\src\Plugmatic.Radios.Dm32uv\Plugmatic.Radios.Dm32uv.csproj" />
     <ProjectReference Include="..\..\src\Plugmatic.Cli\Plugmatic.Cli.csproj" />
     <ProjectReference Include="..\..\src\Plugmatic.Radios.D878uv\Plugmatic.Radios.D878uv.csproj" />
+    <ProjectReference Include="..\..\src\Plugmatic.Radios.Uv5r\Plugmatic.Radios.Uv5r.csproj" />
   </ItemGroup>
 
 </Project>

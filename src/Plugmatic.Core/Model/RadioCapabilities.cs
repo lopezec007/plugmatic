@@ -15,4 +15,14 @@ public sealed record RadioCapabilities(
     IReadOnlyList<BandRange> TxBands)
 {
     public bool InBand(Frequency f) => TxBands.Any(b => b.Contains(f));
+
+    /// <summary>
+    /// False on analog-only radios. The builder emits no DMR channels, contacts or group
+    /// lists for them — a UV-5R has no digital mode at all, so generating them would
+    /// produce a plug it cannot represent.
+    /// </summary>
+    public bool SupportsDigital { get; init; } = true;
+
+    /// <summary>True when the radio has no zone concept at all (`MaxZones` of 0).</summary>
+    public bool HasZones => MaxZones > 0;
 }
