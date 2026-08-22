@@ -17,6 +17,7 @@ public static class DevCommands
         dev.Subcommands.Add(BuildDump());
         dev.Subcommands.Add(BuildPeek());
         dev.Subcommands.Add(BuildRawDump());
+        dev.Subcommands.Add(BuildHandshakeSweep());
         dev.Subcommands.Add(BuildWriteTest());
         dev.Subcommands.Add(BuildDecode());
         dev.Subcommands.Add(BuildDiffBin());
@@ -100,6 +101,124 @@ public static class DevCommands
             finally { runs.Finalize(run, outcome); }
         });
         return cmd;
+    }
+
+    // ---------------------------------------------------------------- handshake-sweep
+
+    /// <summary>
+    /// Published handshake openers for radios this project has met or may meet. Probe data,
+    /// not a protocol: sending one and seeing what comes back is read-class work (spec §3.3).
+    /// A radio that is listening almost always answers *something* — an ACK, a NAK, garbage.
+    /// Total silence across the sweep is evidence about the cable, not the protocol.
+    /// </summary>
+    private static readonly (string Name, byte[] Magic)[] KnownMagics =
+    [
+        ("uv5r-classic", [0x50, 0xBB, 0xFF, 0x01, 0x25, 0x98, 0x4D]),
+        ("uv5r-2012",    [0x50, 0xBB, 0xFF, 0x20, 0x12, 0x07, 0x25]),
+        ("uv5r-2013",    [0x50, 0xBB, 0xFF, 0x13, 0xA1, 0x11, 0xDD]),
+        ("uv5r-f4",      [0x50, 0xBB, 0xFF, 0x20, 0x12, 0x08, 0x23]),
+        ("uv5r-bfb",     [0x50, 0xBB, 0xFF, 0x20, 0x11, 0x11, 0x22]),
+        ("uv6r",         [0x50, 0xBB, 0xFF, 0x20, 0x12, 0x08, 0x25]),
+        ("uvb5",         [0x50, 0x05, 0x20, 0x12, 0x03, 0x17]),
+        ("anytone",      [(byte)'P', (byte)'R', (byte)'O', (byte)'G', (byte)'R', (byte)'A', (byte)'M']),
+        ("dm32-psearch", [(byte)'P', (byte)'S', (byte)'E', (byte)'A', (byte)'R', (byte)'C', (byte)'H']),
+        ("bare-02",      [0x02]),
+    ];
+
+    /// <summary>
+    /// Sweep baud x DTR/RTS x handshake opener on a port, reporting anything that answers.
+    ///
+    /// For bringing up a radio whose protocol is not known, or — the case this was written
+    /// for — deciding whether a silent radio is a protocol problem or a cable problem.
+    /// Read-class only: it sends openers and listens. Nothing is written to any radio.
+    /// </summary>
+    private static Command BuildHandshakeSweep()
+    {
+        var port = PortOption();
+        var baudOpt = new Option<string>("--baud")
+        { DefaultValueFactory = _ => "9600,19200,38400,57600,115200", Description = "Comma-separated baud rates" };
+        var magicOpt = new Option<string>("--magic")
+        { DefaultValueFactory = _ => "all", Description = "Opener name, or 'all'" };
+        var quickOpt = new Option<bool>("--quick")
+        { Description = "9600 only, default line state — one pass instead of the full matrix" };
+        var cmd = new Command("handshake-sweep",
+            "Probe a port for any radio that answers a known handshake (read-only)");
+        cmd.Options.Add(port); cmd.Options.Add(baudOpt); cmd.Options.Add(magicOpt); cmd.Options.Add(quickOpt);
+        cmd.SetAction(async (pr, ct) =>
+        {
+            string portName = pr.GetValue(port) ?? PortDiscovery.List().FirstOrDefault()?.Name
+                ?? throw new CliError("No serial ports found. (plugmatic ports)", 2);
+            var magics = pr.GetValue(magicOpt) is { } m && !m.Equals("all", StringComparison.OrdinalIgnoreCase)
+                ? KnownMagics.Where(k => k.Name.Equals(m, StringComparison.OrdinalIgnoreCase)).ToArray()
+                : KnownMagics;
+            if (magics.Length == 0)
+                throw new CliError($"Unknown opener. Known: {string.Join(", ", KnownMagics.Select(k => k.Name))}", 1);
+
+            bool quick = pr.GetValue(quickOpt);
+            var bauds = quick ? [9600]
+                : pr.GetValue(baudOpt)!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(int.Parse).ToArray();
+            var lines = quick ? [(true, true)] : new[] { (true, true), (true, false), (false, true), (false, false) };
+
+            Console.WriteLine($"Sweeping {portName}: {bauds.Length} baud x {lines.Length} line state(s) x " +
+                              $"{magics.Length} opener(s) = {bauds.Length * lines.Length * magics.Length} probes.");
+            Console.WriteLine("Read-only: openers are sent and replies listened for. Nothing is written to the radio.");
+            Console.WriteLine();
+
+            int hits = 0;
+            foreach (int baud in bauds)
+                foreach (var (dtr, rts) in lines)
+                    foreach (var (name, magic) in magics)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var reply = await ProbeAsync(portName, baud, dtr, rts, magic, ct);
+                        if (reply.Length == 0) continue;
+                        hits++;
+                        Console.WriteLine($"  ANSWER  baud={baud,-6} dtr={(dtr ? 1 : 0)} rts={(rts ? 1 : 0)} " +
+                                          $"opener={name,-13} -> {Convert.ToHexString(reply)}");
+                    }
+
+            Console.WriteLine();
+            if (hits > 0)
+            {
+                Console.WriteLine($"{hits} answer(s). Record the baud, line state and opener — that fixes the " +
+                                  "variant, and the identify response after it names the model.");
+                return 0;
+            }
+            Console.WriteLine("Nothing answered on any combination.");
+            Console.WriteLine("A radio that is listening usually replies something even to a wrong opener, so");
+            Console.WriteLine("silence this complete points at the link rather than the protocol:");
+            Console.WriteLine("  - both plugs fully seated? On a K-plug the data line is the 2.5 mm one, and it");
+            Console.WriteLine("    is the easier of the two to leave a millimetre out.");
+            Console.WriteLine("  - radio powered on?");
+            Console.WriteLine("  - right cable? A cable proven on another radio proves the USB side, not the");
+            Console.WriteLine("    pinout at the radio end.");
+            Console.WriteLine("Bisect it by putting a radio that has worked on this cable back on it.");
+            return 3;
+        });
+        return cmd;
+    }
+
+    /// <summary>One probe: open, send the opener, listen briefly, close. Never writes to memory.</summary>
+    private static async Task<byte[]> ProbeAsync(string portName, int baud, bool dtr, bool rts,
+                                                 byte[] magic, CancellationToken ct)
+    {
+        await using var link = new SerialPortLink();
+        try
+        {
+            await link.OpenAsync(new SerialSettings(portName, baud) { DtrEnable = dtr, RtsEnable = rts }, ct);
+        }
+        catch (Exception e)
+        {
+            throw new CliError($"Cannot open {portName} at {baud}: {e.Message}", 2);
+        }
+        await Task.Delay(150, ct);
+        link.DiscardInput();
+        await link.WriteAsync(magic, ct);
+
+        var buffer = new byte[16];
+        int got = await link.ReadAsync(buffer, TimeSpan.FromMilliseconds(800), ct);
+        return buffer[..got];
     }
 
     // ---------------------------------------------------------------- rawdump

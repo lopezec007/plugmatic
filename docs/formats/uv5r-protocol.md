@@ -21,6 +21,15 @@ moved to the UV-5RA.
 **Not one byte came back, on any combination.** 40 baud/line-state combinations for the two
 most common magics, then ten different magics at 9600.
 
+**Repeated 2026-08-22 after a radio restart, and again after a full cable replug** (the
+adapter re-enumerated, USB device 087 → 088). Identical silence each time, including a
+4-second passive listen with nothing sent. One apparent reply — a single `00` at 19200 —
+turned out to be a break condition echoing back: it appears with no opener sent at all,
+three times out of three. Not a radio.
+
+Three independent cycles producing byte-identical silence argues against intermittent plug
+seating, though it does not rule out a plug that has never seated.
+
 ## 2. What that means
 
 A radio that is listening replies to *something* — even a wrong magic usually produces a
@@ -40,8 +49,9 @@ refuse with an explanation rather than guessing.
 
 ## 4. What to do when it answers
 
-1. Re-run the sweep (`scratchpad/uv5r_sweep.py` pattern) and record which magic, baud and
-   line state produced the ACK, plus the 8-byte identify response — that fixes the variant.
+1. Re-run `plugmatic dev handshake-sweep` (add `--quick` for a single fast pass) and record
+   which opener, baud and line state produced the answer, plus the identify response after
+   it — that fixes the variant.
 2. Write §1-§3 of this document from that, with `source:` / `verified:` on every row.
 3. Implement the read path from the document, verify a full read against the radio, and
    only then consider the codec. Ladder step 4 (a mutation test, read back in a *separate*
