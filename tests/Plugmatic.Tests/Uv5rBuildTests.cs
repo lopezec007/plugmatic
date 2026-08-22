@@ -114,20 +114,45 @@ public class Uv5rBuildTests
     }
 
     [Fact]
-    public void Writing_stays_disabled_while_receive_only_has_no_known_encoding()
+    public void Writing_is_enabled()
     {
-        // The codec works and round-trips byte-exactly, but the plug this builder generates
-        // is full of receive-only channels — NOAA and the 467 MHz interstitials — and this
-        // radio's receive-only representation is unverified. [uv5r-format.md §2.3]
-        Assert.False(Plugmatic.Radios.Uv5r.Uv5rRadio.Instance.SupportsWrite);
+        Assert.True(Plugmatic.Radios.Uv5r.Uv5rRadio.Instance.SupportsWrite);
     }
+}
+
+/// <summary>
+/// Power levels differ per radio, and the mapping must never round up: a 5 W ERP GMRS
+/// channel on a radio without a Medium step belongs at Low, not at the radio's maximum.
+/// </summary>
+public class PowerLevelMappingTests
+{
+    private static readonly RadioCapabilities TwoStep = Uv5rCodec.Instance.Capabilities;
+    private static readonly RadioCapabilities FourStep = Plugmatic.Radios.D878uv.Format.D878uvCodec.Instance.Capabilities;
+
+    [Theory]
+    [InlineData(PowerLevel.Low, PowerLevel.Low)]
+    [InlineData(PowerLevel.Medium, PowerLevel.Low)]     // no Medium step: down, never up
+    [InlineData(PowerLevel.High, PowerLevel.High)]
+    [InlineData(PowerLevel.Turbo, PowerLevel.High)]
+    public void A_two_step_radio_maps_down(PowerLevel wanted, PowerLevel expected) =>
+        Assert.Equal(expected, TwoStep.NearestPower(wanted));
+
+    [Theory]
+    [InlineData(PowerLevel.Low, PowerLevel.Low)]
+    [InlineData(PowerLevel.Medium, PowerLevel.Medium)]
+    [InlineData(PowerLevel.High, PowerLevel.High)]
+    public void A_four_step_radio_maps_each_level_to_itself(PowerLevel wanted, PowerLevel expected) =>
+        Assert.Equal(expected, FourStep.NearestPower(wanted));
 
     [Fact]
-    public void The_generated_plug_cannot_be_encoded_until_that_is_known()
+    public void The_five_watt_gmrs_interstitials_land_at_low_on_a_two_step_radio()
     {
-        // Stated as a test so it fails the day receive-only is figured out, which is the
-        // signal to turn writing on.
-        var plug = Build(repeaters: 10).Codeplug;
-        Assert.Contains(plug.Channels, c => c.TxPermit == TxPermit.Inhibited);
+        var builder = new CodeplugBuilder(TwoStep, new GeneralSettings { RadioId = 1, Callsign = "T" });
+        var plug = builder.Build([], BuildProfile.ColoradoDefault(), new GmrsPolicy(true, "2026-08-22T00:00:00Z"))
+                          .Codeplug;
+        // GMRS 1-7 are the 462 MHz interstitials the builder asks for at Medium.
+        var interstitial = plug.Channels.Single(c => c.Name == "GMRS 1");
+        Assert.Equal(PowerLevel.Low, interstitial.Power);
+        Assert.Equal(PowerLevel.High, plug.Channels.Single(c => c.Name == "GMRS 15").Power);
     }
 }

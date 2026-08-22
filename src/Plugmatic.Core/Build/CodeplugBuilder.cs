@@ -105,7 +105,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     Name = AnalogName(profile, r, names, caps.MaxNameLength),
                     RxFrequency = r.Output,
                     TxFrequency = r.Input,
-                    Power = PowerLevel.High,
+                    Power = caps.NearestPower(PowerLevel.High),
                     WideBandwidth = true,
                     TxTone = r.UplinkTone,
                     RxTone = RxToneFor(profile, r),
@@ -132,7 +132,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                         RxFrequency = r.Output,
                         TxFrequency = r.Input,
                         TxPermit = dmrTxAllowed ? TxPermit.Allowed : TxPermit.Inhibited,
-                        Power = PowerLevel.High,
+                        Power = caps.NearestPower(PowerLevel.High),
                         ColorCode = r.ColorCode ?? 1,
                         TimeSlot = slot == 2 ? TimeSlot.TS2 : TimeSlot.TS1,
                         TxContactName = contactName,
@@ -151,15 +151,15 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             foreach (var (num, mhz) in Gmrs462Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    PowerLevel.Medium, wide: true, caps.MaxNameLength);            // 5 W ERP class: never High
+                    caps.NearestPower(PowerLevel.Medium), wide: true, caps.MaxNameLength);            // 5 W ERP class: never High
             foreach (var (num, mhz) in Gmrs467Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     TxPermit.Inhibited,                        // D9: always RX-only
-                    PowerLevel.Low, wide: false, caps.MaxNameLength);              // narrow 12.5 kHz
+                    caps.NearestPower(PowerLevel.Low), wide: false, caps.MaxNameLength);              // narrow 12.5 kHz
             foreach (var (num, mhz) in GmrsMain)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    PowerLevel.High, wide: true, caps.MaxNameLength);              // 50 W class -> radio max
+                    caps.NearestPower(PowerLevel.High), wide: true, caps.MaxNameLength);              // 50 W class -> radio max
 
             var gmrsRepeaters = ordered.Where(r => r.Service == RepeaterService.Gmrs).ToList();
             // Two GMRS repeaters on the same channel with the same uplink tone are the same
@@ -190,7 +190,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     RxFrequency = r.Output,
                     TxFrequency = r.Output + 5_000_000,        // +5.000 MHz repeater input [spec §6.3.3]
                     TxPermit = gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    Power = PowerLevel.High,
+                    Power = caps.NearestPower(PowerLevel.High),
                     WideBandwidth = true,
                     TxTone = r.UplinkTone,
                     RxTone = RxToneFor(profile, r),
@@ -219,7 +219,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     RxFrequency = Frequency.FromMHz(mhz),
                     TxFrequency = Frequency.FromMHz(mhz),
                     TxPermit = TxPermit.Inhibited,             // I4: no acknowledgment path exists
-                    Power = PowerLevel.Low,
+                    Power = caps.NearestPower(PowerLevel.Low),
                     WideBandwidth = true,                      // NOAA deviation is wide-FM (user-verified on air)
                 };
                 names.Add(ch.Name);

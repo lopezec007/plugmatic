@@ -67,22 +67,20 @@ Derived from the data rather than assumed, and the split is exactly the regulato
 
 The radio has two power levels, not four: `Low` maps to bit 0 set, everything else clear.
 
-### 2.3 RX-only — **VERIFY, and it blocks writing**
+### 2.3 Receive-only — TX field of `FF FF FF FF`
 
-**Not established.** Every channel in this radio transmits, including NOAA, so the image
-contains no example of a receive-only channel to learn from.
+A receive-only channel has **`FF FF FF FF` in its TX frequency field** and is otherwise
+untouched — same RX, same tones, same flag bytes.
 
-This matters more here than most unknowns. The builder marks NOAA (I4) and the 467 MHz GMRS
-interstitials (D9) receive-only, and encoding those as transmit-capable would put a
-transmit-enabled channel on a weather frequency. So `Uv5rCodec.Encode` **refuses** any
-channel with `TxPermit.Inhibited` rather than guess.
+(verified: hw — two channels, `NOAA 1` and `GMRS05`, set to duplex=off in CHIRP and written.
+Across the whole 6,464-byte image exactly 9 bytes moved: those two 4-byte TX fields, plus one
+unrelated settings byte at `0x0E76`. Nothing else in either record changed.)
 
-Decode is asymmetric on purpose: a TX field of `FF FF FF FF` is read *as* receive-only,
-which is the conservative reading if such a record is ever encountered.
-
-**To close it:** set one channel receive-only in CHIRP, write it to the radio, and capture
-either the write or a fresh `plugmatic dev dump`. The difference in that one record is the
-answer.
+This is the safety-critical field: the builder marks NOAA receive-only under I4 and the
+467 MHz GMRS interstitials under D9, and encoding either as transmit-capable would put a
+transmit-enabled channel on a weather or FRS frequency. It was the last thing blocking write
+support, and was deliberately left refusing rather than guessed at until this example
+existed.
 
 ## 3. Everything else is carried forward
 
@@ -103,5 +101,7 @@ The protocol additionally never writes `0x0CF0-0x0D00` or `0x0DF0-0x0E00`
 | 2026-08-22 | BCD frequency encoding, LSB first, unit 10 Hz | **verified** |
 | 2026-08-22 | CTCSS as tenths of a Hz | **verified** — six distinct standard tones |
 | 2026-08-22 | Low-power bit (0x0E b0), wide bit (0x0F b6) | **verified** — splits exactly along the GMRS 462/467 regulatory line |
-| — | DCS representation, inverted DCS | **VERIFY** (§2.1) |
-| — | Receive-only representation | **VERIFY** (§2.3) — blocks writing |
+| 2026-08-22 | Receive-only = `FF FF FF FF` TX field | **verified** — CHIRP-written example, 9 bytes moved image-wide |
+| 2026-08-22 | Write framing, ladder step 4 | **verified** — probe landed and restored on an unused slot |
+| 2026-08-22 | Full generated plug written | **verified** — 110 channels, read-back matches, NOAA and 467 MHz all receive-only |
+| — | DCS representation, inverted DCS | **VERIFY** (§2.1) — no DCS channel in the generated plug exercises it |

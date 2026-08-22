@@ -101,19 +101,37 @@ public class Uv5rCodecTests
     }
 
     /// <summary>
-    /// The safety gate. NOAA and the 467 MHz GMRS interstitials are built receive-only, and
-    /// this radio's receive-only representation is unknown — so the codec refuses rather than
-    /// produce a transmit-enabled weather channel. [format §2.3]
+    /// Receive-only is an all-0xFF TX field: verified by setting two channels to duplex=off in
+    /// CHIRP and diffing the image. This is the safety-critical one — NOAA and the 467 MHz
+    /// interstitials are built receive-only, and encoding them as transmit-capable would put a
+    /// transmit-enabled channel on a weather frequency. [format §2.3]
     /// </summary>
     [Fact]
-    public void A_receive_only_channel_is_refused_rather_than_guessed()
+    public void Receive_only_is_an_all_FF_tx_field_and_round_trips()
     {
         if (RadioImage() is not { } image) return;
         var ir = Codec.Decode(image);
-        ir.Channels[0].TxPermit = TxPermit.Inhibited;
+        var target = (AnalogChannel)ir.Channels[0];
+        target.TxPermit = TxPermit.Inhibited;
 
-        var e = Assert.Throws<Uv5rFormatException>(() => Codec.Encode(ir, image));
-        Assert.Contains("receive-only", e.Message);
+        var written = Codec.Encode(ir, image);
+        int at = Layout.ChannelOffset(target.MemoryIndex!.Value);
+        Assert.Equal(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }, written[(at + 4)..(at + 8)]);
+        Assert.Equal(image[at..(at + 4)], written[at..(at + 4)]);       // RX untouched
+
+        var back = (AnalogChannel)Codec.Decode(written).Channels[0];
+        Assert.Equal(TxPermit.Inhibited, back.TxPermit);
+    }
+
+    [Fact]
+    public void A_transmit_capable_channel_keeps_a_real_tx_frequency()
+    {
+        if (RadioImage() is not { } image) return;
+        var ir = Codec.Decode(image);
+        var tx = ir.Channels.OfType<AnalogChannel>().First(c => c.TxPermit == TxPermit.Allowed);
+        int at = Layout.ChannelOffset(tx.MemoryIndex!.Value);
+        var written = Codec.Encode(ir, image);
+        Assert.NotEqual(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }, written[(at + 4)..(at + 8)]);
     }
 
     [Fact]

@@ -39,6 +39,7 @@ public sealed class Uv5rCodec : IRadioCodec
         ])
     {
         SupportsDigital = false,
+        PowerLevels = [PowerLevel.Low, PowerLevel.High],   // two steps, not four [format §2.2]
     };
 
     // ------------------------------------------------------------------ decode
@@ -149,19 +150,17 @@ public sealed class Uv5rCodec : IRadioCodec
 
     private static void EncodeChannel(Span<byte> rec, AnalogChannel ch, int index)
     {
-        if (ch.TxPermit == TxPermit.Inhibited)
-            throw new Uv5rFormatException(
-                $"Channel {index + 1} '{ch.Name}' is receive-only, and how this radio represents " +
-                "that is not established — its own codeplug has no receive-only channel to learn " +
-                "from. Refusing rather than guess: guessing wrong here puts a transmit-enabled " +
-                "channel on a weather or FRS frequency. [uv5r-format.md §2.3]");
-
         // Start from erased rather than whatever the slot held: the AnyTone taught this project
         // what inheriting a previous occupant's bits costs. The two unknown bytes are then set
         // to the value every channel of this radio carries.
         rec.Fill(0x00);
         EncodeBcdFrequency(rec, ch.RxFrequency);
-        EncodeBcdFrequency(rec[4..], ch.TxFrequency);
+
+        // Receive-only is an all-0xFF TX field and nothing else — verified by setting two
+        // channels to duplex=off in CHIRP and diffing: 8 of the 9 bytes that moved across the
+        // whole image were these two fields. [format §2.3]
+        if (ch.TxPermit == TxPermit.Inhibited) rec[4..8].Fill(0xFF);
+        else EncodeBcdFrequency(rec[4..], ch.TxFrequency);
         BinaryPrimitives.WriteUInt16LittleEndian(rec[0x08..], ToneCodec.Encode(ch.RxTone));
         BinaryPrimitives.WriteUInt16LittleEndian(rec[0x0A..], ToneCodec.Encode(ch.TxTone));
         rec[0x0E] = (byte)(ch.Power == PowerLevel.Low ? 0x01 : 0x00);

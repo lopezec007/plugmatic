@@ -10,9 +10,8 @@ namespace Plugmatic.Radios.Uv5r;
 /// saved from this radio byte for byte, the codec round-trips that image exactly, and write
 /// framing passed ladder step 4 on an unused memory slot.
 ///
-/// `SupportsWrite` is still false, for one specific reason: how this radio represents a
-/// receive-only channel is unknown, and the generated plug is full of them — NOAA and the
-/// 467 MHz GMRS interstitials. See uv5r-format.md §2.3.
+/// Receive-only — the last unknown, and the safety-critical one for NOAA and the 467 MHz
+/// interstitials — is an all-0xFF TX field, verified against a CHIRP-written example.
 /// </summary>
 public sealed class Uv5rRadio : IRadioDefinition
 {
@@ -36,5 +35,5 @@ public sealed class Uv5rRadio : IRadioDefinition
     /// </summary>
     public IReadOnlyList<string> KnownUsbIds { get; } = ["1a86:7523", "067b:2303", "0403:6001"];
 
-    public bool SupportsWrite => false;
+    public bool SupportsWrite => true;
 }
