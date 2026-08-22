@@ -80,6 +80,16 @@ public abstract class Channel
     /// <summary>Original binary record captured at decode; preserves unmodeled bits on re-encode. Not serialized.</summary>
     [YamlIgnore]
     public byte[]? RawRecord { get; set; }
+
+    /// <summary>
+    /// Memory slot this channel came from, where the radio numbers channels by position
+    /// rather than by an allocation table. Set at decode and honoured at encode so a restore
+    /// keeps the operator's channel numbering — a UV-5R with channels at 40-46 and 50-55 must
+    /// not come back compacted into 0-12. Null on generated channels, which are placed in
+    /// order. Not serialized. [uv5r-format.md §2]
+    /// </summary>
+    [YamlIgnore]
+    public int? MemoryIndex { get; set; }
 }
 
 public sealed class AnalogChannel : Channel

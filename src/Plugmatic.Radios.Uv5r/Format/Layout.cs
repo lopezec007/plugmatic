@@ -36,6 +36,26 @@ public static class Layout
 
     public static readonly int ImageSize = Regions.Sum(r => r.Length);
 
+    /// <summary>128 memories, 16-byte records at 0x0000 with names in parallel at 0x1000. [format §2]</summary>
+    public const int MaxChannels = 128;
+    public const int ChannelRecordSize = 0x10;
+    public const ushort ChannelTable = 0x0000;
+    public const ushort NameTable = 0x1000;
+
+    public static int ChannelOffset(int index) => OffsetOf((ushort)(ChannelTable + index * ChannelRecordSize));
+    public static int NameOffset(int index) => OffsetOf((ushort)(NameTable + index * ChannelRecordSize));
+
+    /// <summary>Radio address for a packed-image offset — the inverse of <see cref="OffsetOf"/>.</summary>
+    public static ushort AddressOf(int offset)
+    {
+        for (int i = 0, at = 0; i < Regions.Count; i++)
+        {
+            if (offset < at + Regions[i].Length) return (ushort)(Regions[i].Address + (offset - at));
+            at += Regions[i].Length;
+        }
+        throw new ArgumentOutOfRangeException(nameof(offset));
+    }
+
     private static readonly int[] OffsetOfRegion = BuildOffsets();
 
     private static int[] BuildOffsets()

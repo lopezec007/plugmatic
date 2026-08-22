@@ -1,42 +1,107 @@
 # Baofeng UV-5RA — codeplug format
 
-**Status: capabilities only.** The memory layout has not been verified against this radio
-(see `uv5r-protocol.md` — it has not answered a handshake), so `Uv5rCodec` implements
-`Capabilities` and refuses `Encode`/`Decode`. Everything below is what the *builder* needs,
-and every row of it is a published figure for the UV-5R family rather than a hardware
-observation.
+Normative for `Plugmatic.Radios.Uv5r/Format`. Derived from this radio's own image, which
+`plugmatic dev dump` reproduces byte-for-byte against the one CHIRP saved from it
+(`uv5r-protocol.md` §6). Facts carry `source:` / `verified:`; CHIRP's source was not read.
 
 ## 1. Limits
 
-| Property | Value | source / verified |
+| Property | Value | verified |
 |---|---|---|
-| Memories | 128 | UV-5R family documentation; verified: **no** |
-| Zones | **none** — the radio has no zone concept | as above |
-| Digital | **none** — analog FM only | as above |
-| Contacts / group lists / scan lists | none | as above |
-| Channel name field | 7 characters | as above |
-| TX bands | 136-174 MHz, 400-520 MHz | as above |
+| Memories | 128 | hw |
+| Zones / contacts / group lists / scan lists | none — the radio has no such concept | hw |
+| Digital | none — analog FM only | hw |
+| Channel name field | 16 bytes stored, **7 characters** usable on the display | hw (stored), display width from the radio |
+| TX bands | 136-174 MHz, 400-520 MHz | published |
+| Image | two regions packed back to back, 6,464 bytes | hw |
 
-These drive `plugmatic build --radio uv5r`, which is why they are worth having before the
-protocol: a plug can be generated and reviewed with no radio attached.
+## 2. Channels
 
-## 2. What the builder does with them
+**Records**: `0x0000 + n × 0x10`, n = 0…127.
+**Names**: `0x1000 + n × 0x10`, ASCII, `0xFF`-padded. The two tables run in parallel — the
+non-`0xFF` runs in this radio's image mirror each other exactly at +0x1000. (verified: hw.)
 
-- **No DMR.** `RadioCapabilities.SupportsDigital` is false, so no digital channels, contacts
-  or group lists are generated at all.
-- **No zones.** `MaxZones` of 0 means zone grouping still runs (it orders the channel list)
-  but no zones are emitted, and scan lists follow zones so none are emitted either.
-- **128-channel budget.** The fixed GMRS (22) and NOAA (7) channels are reserved before
-  repeaters are added, so the standard frequencies land regardless of how many repeaters are
-  in range; repeaters are nearest-first and fill what is left.
-- **7-character names.** Every generated name is fitted to the radio's field, including the
-  uniquifying fallbacks. NOAA drops its prefix rather than truncating — `WX3`, not a seventh
-  copy of `NOAA WX`.
+An **unused channel is `0xFF` throughout**, both record and name. (verified: hw — channels
+32-39 and 47-49 of this radio.)
 
-For Fort Collins that yields 110 channels: 81 repeaters, 22 GMRS, 7 NOAA.
+| Off | Size | Field |
+|---|---|---|
+| 0x00 | 4 | RX frequency — BCD, **least-significant byte first**, unit 10 Hz |
+| 0x04 | 4 | TX frequency, same encoding |
+| 0x08 | 2 | RX tone, u16 LE (§2.1) |
+| 0x0A | 2 | TX tone, u16 LE |
+| 0x0C | 1 | unknown — `0x00` on every channel of this radio; carried forward untouched |
+| 0x0D | 1 | unknown — `0x00` on every channel; carried forward untouched |
+| 0x0E | 1 | bit 0 = **low power** (verified: hw, §2.2) |
+| 0x0F | 1 | bit 6 = **wide bandwidth** (verified: hw, §2.2); bit 2 set on every channel, meaning unknown |
 
-## 3. Safety carried over
+Frequency encoding verified against known values: `50 62 25 46` → 462.5625 MHz (GMRS 1),
+`50 55 24 16` → 162.4 MHz (NOAA 2). Every one of this radio's 47 channels decodes to a
+frequency that matches its name.
 
-NOAA is receive-only by construction (I4) and the 467 MHz GMRS interstitials stay
-receive-only regardless of the GMRS acknowledgment (D9) — both enforced in the builder and
-covered by tests, not left to this radio's codec.
+### 2.1 Tones
+
+`0x0000` is no tone. Otherwise the value is **tenths of a Hz for CTCSS** — 1273 = 127.3,
+1318 = 131.8, 1413 = 141.3, 1514 = 151.4, 1622 = 162.2, 1738 = 173.8, all standard tones,
+all present in this radio. (verified: hw.)
+
+**DCS is `VERIFY`.** Two channels carry 47 and 71, far too small to be CTCSS (the lowest
+standard tone is 67.0 → 670). They are almost certainly DCS codes with the octal digits
+stored as a decimal number — `D047` and `D071` — but nothing has confirmed that against the
+radio's display, and the inverted-DCS representation is entirely unknown. Plugmatic decodes
+by membership: a value matching the standard CTCSS table is CTCSS, otherwise a valid DCS
+octal code is DCS. It never *emits* a value outside those sets.
+
+This is precisely the trap the AnyTone CTCSS table fell into: encode and decode share the
+table, agree with each other perfectly, and can both be wrong. Only the radio's display
+settles it.
+
+### 2.2 Power and bandwidth
+
+Derived from the data rather than assumed, and the split is exactly the regulatory one:
+
+| Channels | 0x0E bit 0 | 0x0F bit 6 |
+|---|---|---|
+| GMRS 462 MHz main and interstitial, NOAA, GMRS repeater pairs | 0 (high) | 1 (wide) |
+| GMRS 467 MHz interstitials (FRS, 0.5 W narrow) | **1 (low)** | **0 (narrow)** |
+
+The radio has two power levels, not four: `Low` maps to bit 0 set, everything else clear.
+
+### 2.3 RX-only — **VERIFY, and it blocks writing**
+
+**Not established.** Every channel in this radio transmits, including NOAA, so the image
+contains no example of a receive-only channel to learn from.
+
+This matters more here than most unknowns. The builder marks NOAA (I4) and the 467 MHz GMRS
+interstitials (D9) receive-only, and encoding those as transmit-capable would put a
+transmit-enabled channel on a weather frequency. So `Uv5rCodec.Encode` **refuses** any
+channel with `TxPermit.Inhibited` rather than guess.
+
+Decode is asymmetric on purpose: a TX field of `FF FF FF FF` is read *as* receive-only,
+which is the conservative reading if such a record is ever encountered.
+
+**To close it:** set one channel receive-only in CHIRP, write it to the radio, and capture
+either the write or a fresh `plugmatic dev dump`. The difference in that one record is the
+answer.
+
+## 3. Everything else is carried forward
+
+Beyond the two channel tables, this radio's image holds settings, VFO state and the
+power-on messages (`0x1ED0` reads `140902N`, `WELCOME`, `N5R-20 BFB297`). None of it is
+modelled. `Encode` therefore **requires a base image** and rewrites only the 128 channel
+records and their names, exactly as the AnyTone and DM-32UV codecs do for their unmodelled
+regions.
+
+The protocol additionally never writes `0x0CF0-0x0D00` or `0x0DF0-0x0E00`
+(`uv5r-protocol.md` §4), so those survive regardless.
+
+## 4. Hardware verification log
+
+| Date | Fact | Result |
+|---|---|---|
+| 2026-08-22 | Channel record and name table layout, 128 entries | **verified** — all 47 used channels decode to frequencies matching their names |
+| 2026-08-22 | BCD frequency encoding, LSB first, unit 10 Hz | **verified** |
+| 2026-08-22 | CTCSS as tenths of a Hz | **verified** — six distinct standard tones |
+| 2026-08-22 | Low-power bit (0x0E b0), wide bit (0x0F b6) | **verified** — splits exactly along the GMRS 462/467 regulatory line |
+| — | DCS representation, inverted DCS | **VERIFY** (§2.1) |
+| — | Receive-only representation | **VERIFY** (§2.3) — blocks writing |

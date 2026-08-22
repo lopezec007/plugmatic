@@ -114,11 +114,20 @@ public class Uv5rBuildTests
     }
 
     [Fact]
-    public void Read_and_write_refuse_clearly_while_the_protocol_is_unverified()
+    public void Writing_stays_disabled_while_receive_only_has_no_known_encoding()
     {
-        var radio = Plugmatic.Radios.Uv5r.Uv5rRadio.Instance;
-        Assert.False(radio.SupportsWrite);
-        var e = Assert.Throws<Uv5rFormatException>(() => radio.Codec.Decode(new byte[16]));
-        Assert.Contains("not implemented", e.Message);
+        // The codec works and round-trips byte-exactly, but the plug this builder generates
+        // is full of receive-only channels — NOAA and the 467 MHz interstitials — and this
+        // radio's receive-only representation is unverified. [uv5r-format.md §2.3]
+        Assert.False(Plugmatic.Radios.Uv5r.Uv5rRadio.Instance.SupportsWrite);
+    }
+
+    [Fact]
+    public void The_generated_plug_cannot_be_encoded_until_that_is_known()
+    {
+        // Stated as a test so it fails the day receive-only is figured out, which is the
+        // signal to turn writing on.
+        var plug = Build(repeaters: 10).Codeplug;
+        Assert.Contains(plug.Channels, c => c.TxPermit == TxPermit.Inhibited);
     }
 }

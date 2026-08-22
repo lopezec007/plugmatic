@@ -6,9 +6,13 @@ namespace Plugmatic.Radios.Uv5r;
 /// <summary>
 /// Baofeng UV-5RA: 128 analog memories, no zones, no digital mode.
 ///
-/// The serial protocol is implemented from USB captures of CHIRP talking to this radio
-/// (docs/formats/uv5r-protocol.md). The codec is not: the channel format has not been
-/// derived yet, so `read` can fetch an image but not decode it, and `write` stays off.
+/// Protocol and codec are both hardware-verified: a full read reproduces the image CHIRP
+/// saved from this radio byte for byte, the codec round-trips that image exactly, and write
+/// framing passed ladder step 4 on an unused memory slot.
+///
+/// `SupportsWrite` is still false, for one specific reason: how this radio represents a
+/// receive-only channel is unknown, and the generated plug is full of them — NOAA and the
+/// 467 MHz GMRS interstitials. See uv5r-format.md §2.3.
 /// </summary>
 public sealed class Uv5rRadio : IRadioDefinition
 {

@@ -71,6 +71,10 @@ write  host:  58 aa aa nn <nn bytes> 'X', address (BE), length, data
   (source: capture; verified: hw.)
 - The read frame and the write frame are the same `X` structure travelling in opposite
   directions, exactly as on the AnyTone.
+- **After a write session the radio needs a moment before it will handshake again.**
+  Reconnecting immediately is refused; a retry after a second or two succeeds. There is no
+  teardown command to send — the capture shows CHIRP simply stopping after the last ACK.
+  (verified: hw.)
 - There is no checksum anywhere in this protocol.
 
 ## 4. Memory map
@@ -119,5 +123,6 @@ and no metadata — the same convention as the other radios here.
 | 2026-08-22 | Handshake (magic byte-paced), identify, ack | **verified** — radio returned `AA367604000520DD`, matching the capture |
 | 2026-08-22 | Read framing, 0x40 blocks, memory map | **verified** — a full 6,464-byte read is **byte-identical** to the image CHIRP saved from the same radio, twice running |
 | 2026-08-22 | Baud 9600 | **verified** |
-| — | Write framing (0x10 blocks) | from capture; **not attempted** — the ladder gates it, and the codec does not exist yet |
+| 2026-08-22 | Write framing (`X` + addr + 0x10 + data → `06`) | **verified** — ladder step 4 on an unused memory slot: probe landed, restored, full image byte-identical to the pre-ladder read |
+| 2026-08-22 | The radio needs a second or two after a write session before it will handshake again | **verified** — an immediate reconnect is refused; retrying with a delay succeeds |
 | 2026-08-22 | Volume must be at maximum | **verified** — three sessions of total silence, then CHIRP succeeded with volume up |
