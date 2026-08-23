@@ -71,7 +71,7 @@ public static class RepeaterBookBridge
             throw new ProviderException(
                 $"repeaterbook: helper exited {proc.ExitCode}. {Tail(log)}\n" +
                 $"Helper: {tooling.Script}\nPython: {tooling.Python}\n" +
-                "It needs the `repeaterbook` package and a token (TOKEN=rbuapp_… in .env, or $REPEATERBOOK).");
+                "It needs the `repeaterbook` package and a token (RB_TOKEN=rbuapp_… in .env, or $RB_TOKEN).");
         return body;
     }
 

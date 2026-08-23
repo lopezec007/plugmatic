@@ -37,7 +37,7 @@ public sealed class UserChannelSpec
     public bool? TxEnabled { get; set; }
     public string? Bandwidth { get; set; }
     /// <summary>fm (default) | am | usb | lsb | cw. Analog channels only.</summary>
-    public string? Mode { get; set; }
+    public string? Modulation { get; set; }
     public int? Squelch { get; set; }
     public string? Admit { get; set; }
 

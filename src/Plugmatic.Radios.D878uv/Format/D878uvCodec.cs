@@ -250,9 +250,9 @@ public sealed class D878uvCodec : IRadioCodec
             // Turbo is its own level, not a synonym for High. Reading 3 as High made the two
             // indistinguishable here, so a record inheriting Turbo from a previous codeplug
             // was judged "already correct" and kept it — 25 channels on this radio.
-            var powerNow = (PowerLevel)(rec[0x08] >> 2 & 0x3);
+            var powerNow = PowerFromWire(rec[0x08] >> 2 & 0x3);
             if (powerNow != ch.Power)
-                SetBitsIfChanged(rec, 0x08, 2, 2, (int)ch.Power);
+                SetBitsIfChanged(rec, 0x08, 2, 2, PowerWire(ch.Power));
 
             SetBitIfChanged(rec, 0x09, 5, ch.TxPermit == TxPermit.Inhibited);
             if (ch is AnalogChannel analog)
@@ -611,7 +611,7 @@ public sealed class D878uvCodec : IRadioCodec
         ch.RxFrequency = rx;
         ch.TxFrequency = tx;
         ch.TxPermit = (rec[0x09] >> 5 & 1) != 0 ? TxPermit.Inhibited : TxPermit.Allowed;
-        ch.Power = (PowerLevel)(rec[0x08] >> 2 & 0x3);      // 3 = Turbo, distinct from High
+        ch.Power = PowerFromWire(rec[0x08] >> 2 & 0x3);     // 3 = Turbo, distinct from High
         ch.RawRecord = rec.ToArray();
         return ch;
     }
@@ -697,6 +697,28 @@ public sealed class D878uvCodec : IRadioCodec
         }
         return diffs.Count == 0 ? ImageComparison.Same : new ImageComparison(false, diffs);
     }
+    /// <summary>
+    /// This radio's power field: 0 Low, 1 Medium, 2 High, 3 Turbo. Written out rather than
+    /// cast from the enum, whose ordinal is a low-to-high ordering and not a wire value —
+    /// adding a step at either end would otherwise renumber every channel silently.
+    /// </summary>
+    private static int PowerWire(PowerLevel level) => level switch
+    {
+        PowerLevel.ExtraLow => 0,          // no extra-low step on this radio
+        PowerLevel.Low => 0,
+        PowerLevel.Medium => 1,
+        PowerLevel.High => 2,
+        PowerLevel.Turbo => 3,
+        _ => 2,
+    };
+
+    private static PowerLevel PowerFromWire(int raw) => raw switch
+    {
+        0 => PowerLevel.Low,
+        1 => PowerLevel.Medium,
+        2 => PowerLevel.High,
+        _ => PowerLevel.Turbo,
+    };
 }
 
 /// <summary>CTCSS/DCS decoding for AnyTone channel records. [format §3]</summary>

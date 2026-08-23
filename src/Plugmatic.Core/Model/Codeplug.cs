@@ -4,12 +4,20 @@ namespace Plugmatic.Core.Model;
 
 public enum TxPermit { Allowed, Inhibited }
 /// <summary>
-/// Transmit power. `Turbo` is the AnyTone's fourth step above High; radios without it clamp
-/// to their maximum. Modelled rather than folded into High because folding made them
-/// indistinguishable on decode, so the encoder could not tell a Turbo record from a correct
-/// one and left 25 generated channels on Turbo. [d878uv-format.md §3]
+/// Transmit power, ordered low to high — the ordinal is "how much power", and
+/// <see cref="RadioCapabilities.NearestPower"/> depends on that ordering.
+///
+/// `Turbo` is the AnyTone's fourth step above High; `ExtraLow` is the step below Low that
+/// radios like the TH-D75A offer. Radios without a step clamp to the nearest they have.
+/// Modelled rather than folded together because folding made them indistinguishable on
+/// decode, so the encoder could not tell a Turbo record from a correct one and left 25
+/// generated channels on Turbo. [d878uv-format.md §3]
+///
+/// **The ordinal is not a wire value.** Each codec maps to its radio's own encoding
+/// explicitly; casting this enum to an int for the wire silently renumbers every level the
+/// moment a step is added at either end.
 /// </summary>
-public enum PowerLevel { Low, Medium, High, Turbo }
+public enum PowerLevel { ExtraLow, Low, Medium, High, Turbo }
 public enum CallType { Private, Group, All }
 
 /// <summary>

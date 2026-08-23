@@ -4,14 +4,32 @@ Plugmatic generates channels from repeater directories, plus the fixed GMRS and 
 A **user channel file** adds your own on top: a simplex frequency you and a friend use, a
 club repeater the directories do not carry, a GMRS channel with the tones your family uses.
 
-```
-plugmatic channels example --out channels.yaml   # start from a commented template
-plugmatic channels check   --file channels.yaml  # validate, no radio and no network needed
-plugmatic build --radio uv5r --location 80525 --channels channels.yaml
+The natural home is a `channels:` section in your **profile**, which keeps the whole build —
+settings, talkgroups and channels — in one file:
+
+```yaml
+# profiles/colorado-default.yaml
+radiusMi: 60
+gmrs: true
+channels:
+  - name: Home Simplex
+    rx: 146.520
+    radios: [all]
+    zone: Personal
 ```
 
-`build` picks up `~/Plugmatic/config/channels.yaml` automatically when it exists, so once the
-file is in place no flag is needed. `--no-channels` skips it for one build.
+```
+plugmatic channels check                        # validate: no radio, no network
+plugmatic build --radio uv5r --location 80525
+```
+
+Channels can also live in a separate file, for a list kept apart from the profile:
+`--channels <path>`, or `~/Plugmatic/config/channels.yaml`, which is picked up automatically.
+Both sources are read and merged. `--no-channels` skips them for one build, and
+`plugmatic channels example` prints a commented template.
+
+The profile's own settings are parsed leniently — an unknown key is ignored — but its
+`channels:` section is not. A misspelled key there is an error, the same as in a channel file.
 
 ## The shape of the file
 
@@ -25,10 +43,10 @@ channels:
     tone:
       tx: { type: ctcss, tone: 103.5 }
       rx: { type: dcs, tone: "023", polarity: normal }
-    power: high              # optional; default high (as this radio spells it)
+    power: high              # optional; extralow|low|medium|high|turbo, default high
     txEnabled: true          # optional; default true
     bandwidth: wide          # optional; wide (25 kHz, default) | narrow (12.5 kHz)
-    mode: fm                 # optional; fm (default) | am | usb | lsb | cw
+    modulation: fm           # optional; fm (default) | am | usb | lsb | cw
     squelch: 3               # optional; 0-15, default 3
     admit: channel-free      # optional; always (default) | channel-free | tone
     radios: [all]            # required. "all", or a list of models
@@ -122,6 +140,8 @@ two contacts for one ID makes the radio's caller display depend on which it find
 `plugmatic channels check` reports everything wrong with the file in one pass, so you are
 not shown six errors, told to fix them, and then shown four more.
 
+### Errors — the file is wrong
+
 Radio-independent:
 
 - missing `name`, `rx`, `radios`, or any `dmr` field once the block exists
@@ -131,20 +151,44 @@ Radio-independent:
 - a CTCSS tone or DCS code that is not on the standard lists — with the nearest one named
 - a DCS code containing an 8 or a 9
 - tones or `bandwidth` on a DMR channel, where neither means anything
-- an unknown radio name, a duplicate channel name, out-of-range colour code / timeslot /
-  talkgroup ID / squelch
+- a duplicate channel name, out-of-range colour code / timeslot / talkgroup ID / squelch
+- a **modulation the rules forbid on that frequency** — CW on a GMRS channel, phone on 30m,
+  anything but USB on the 60m channels, anything but AM in the aviation band. Only where the
+  regulations fix the emission; voluntary band plans are not enforced, because "144.200 is
+  the SSB calling frequency" is a convention worth following and a terrible thing to fail on
 
-Per radio, for each radio the channel targets:
+Per radio:
 
-- `rx` or `tx` outside that radio's range, with the ranges named
 - a name too wide for the display, telling you the limit — never a silent truncation
-- a `power` step the radio does not have (`turbo` on a three-step radio)
-- a `mode` the radio does not have (`usb` on an FM-only handheld)
-- a DMR channel on an analog-only radio
 - a missing `zone` on a radio where zones are how a channel is reached
-- an inverted DCS code on a radio whose format has no way to hold one
 - the frequency-class rules that apply to any channel however it was authored: NOAA stays
   receive-only (I4), and the GMRS interstitials stay inside their power class (D9)
+- a radio you **named outright** that cannot carry the channel — see below
+
+### Warnings — a radio cannot come along
+
+`radios: [all]` means *every radio that can*. A radio that cannot reach the frequency, has no
+such modulation, is analog-only, or cannot represent an inverted DCS code is skipped for that
+channel with a warning, and everything else still builds. That is the point of writing `all`
+rather than a list.
+
+Naming a radio outright means you meant that radio, so the same incompatibility is an
+**error** — you asked for something it cannot do.
+
+```
+warning: 'WWV 2.5 MHz': not programmed on dm32uv — RX 2.500000 MHz is outside its
+         range (136-174, 400-480 MHz); it has no AM (this radio does FM)
+```
+
+Two more warnings:
+
+- **A radio plugmatic cannot program yet.** `radios: [thd75a]` is not a typo to reject: the
+  file may describe a radio you own that this build has no codec for. Those channels wait in
+  the file, reported once per model rather than once per channel, and every other radio
+  builds normally.
+- **A power step the radio lacks.** `power: extralow` on a radio whose lowest is `low` uses
+  `low` and says so. Power is the one incompatibility with a sensible fallback — you asked
+  for as little as possible, and the nearest step is what you meant.
 
 A file saying `radios: [all]` is checked against every registered radio, which is the only
 way "does this fit on the UV-5RA" gets asked before you build for one.

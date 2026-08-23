@@ -44,7 +44,7 @@ public sealed record ResolvedUserChannel
     public PowerLevel? Power { get; init; }
     public bool TxEnabled { get; init; } = true;
     public bool WideBandwidth { get; init; } = true;
-    public EmissionMode Mode { get; init; } = EmissionMode.Fm;
+    public EmissionMode Modulation { get; init; } = EmissionMode.Fm;
     public int Squelch { get; init; } = 3;
     public AdmitCriterion? Admit { get; init; }
     public string? Zone { get; init; }
@@ -58,6 +58,14 @@ public sealed record ResolvedUserChannel
     public bool AppliesTo(string model) =>
         Radios.Any(r => r.Equals(UserChannelRadios.All, StringComparison.OrdinalIgnoreCase)
                      || r.Equals(model, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// True when this channel named the model outright rather than reaching it through `all`.
+    /// The difference decides whether an incompatibility is a mistake or just a radio that
+    /// cannot come along.
+    /// </summary>
+    public bool NamesRadioExplicitly(string model) =>
+        Radios.Any(r => r.Equals(model, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The name to use on a radio `width` characters wide, or null if neither fits.</summary>
     public string? NameFor(int width) =>
@@ -77,12 +85,19 @@ public sealed record ResolvedUserChannel
 /// name fit" and "can this radio reach 220 MHz" have a different answer per model, and a
 /// file that targets `all` has to be told which radio rejected it and why. [spec §6.3.6]
 /// </summary>
-public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
+public sealed class UserChannelSet(
+    IReadOnlyList<ResolvedUserChannel> channels, IReadOnlyList<string>? warnings = null)
 {
     public static readonly UserChannelSet Empty = new([]);
 
     public IReadOnlyList<ResolvedUserChannel> Channels { get; } = channels;
     public int Count => Channels.Count;
+
+    /// <summary>
+    /// Problems that do not stop a build: a radio model this version cannot program yet,
+    /// most often. Reported once, not once per channel.
+    /// </summary>
+    public IReadOnlyList<string> Warnings { get; } = warnings ?? [];
 
     public IReadOnlyList<ResolvedUserChannel> For(string model) =>
         [.. Channels.Where(c => c.AppliesTo(model))];
@@ -141,7 +156,43 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
                                  .Where(g => g.Count() > 1))
             errors.Add($"duplicate channel name '{group.Key}' at " +
                        string.Join(" and ", group.Select(c => c.Where)));
-        return new UserChannelSet(all);
+        return new UserChannelSet(all, UnsupportedModelWarnings(all, knownRadios));
+    }
+
+    /// <summary>
+    /// One warning per radio model the file names that this build cannot program. Not an
+    /// error: the file may legitimately describe a radio you own and plugmatic does not
+    /// support yet, and those channels simply wait for it.
+    /// </summary>
+    private static List<string> UnsupportedModelWarnings(
+        List<ResolvedUserChannel> channels, IReadOnlyCollection<string> knownRadios)
+    {
+        var warnings = new List<string>();
+        var unknown = channels
+            .SelectMany(c => c.Radios.Select(r => (Model: r, Channel: c)))
+            .Where(x => !x.Model.Equals(UserChannelRadios.All, StringComparison.OrdinalIgnoreCase)
+                     && !knownRadios.Contains(x.Model, StringComparer.OrdinalIgnoreCase))
+            .GroupBy(x => x.Model, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.Ordinal);
+        foreach (var group in unknown)
+        {
+            var names = group.Select(x => x.Channel.Name).Distinct(StringComparer.Ordinal).ToList();
+            warnings.Add(
+                $"No support for radio '{group.Key}' yet — no codec or protocol for that model, " +
+                $"so {names.Count} channel(s) naming it are not built for anything: " +
+                $"{string.Join(", ", names.Select(n => $"'{n}'"))}. " +
+                $"Known models: {string.Join(", ", knownRadios.OrderBy(r => r, StringComparer.Ordinal))}.");
+        }
+        return warnings;
+    }
+
+    /// <summary>Parse and phase-1 validate one YAML document already in hand.</summary>
+    public static UserChannelSet TryLoad(string text, IReadOnlyCollection<string> knownRadios,
+                                         string source, out List<string> errors)
+    {
+        errors = [];
+        var parsed = ParseOne(source, text, knownRadios, errors);
+        return new UserChannelSet(parsed, UnsupportedModelWarnings(parsed, knownRadios));
     }
 
     public static UserChannelSet LoadText(string text, IReadOnlyCollection<string> knownRadios,
@@ -155,7 +206,7 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
                        string.Join(" and ", group.Select(c => c.Where)));
         if (errors.Count > 0)
             throw new UserChannelException($"{errors.Count} problem(s) in {source}:", errors);
-        return new UserChannelSet(parsed);
+        return new UserChannelSet(parsed, UnsupportedModelWarnings(parsed, knownRadios));
     }
 
     private static List<ResolvedUserChannel> ParseOne(
@@ -220,13 +271,10 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
             Err($"'radios' is required — list the models this channel belongs on, " +
                 $"or '{UserChannelRadios.All}' for every radio " +
                 $"(known: {string.Join(", ", knownRadios.OrderBy(r => r, StringComparer.Ordinal))})");
+        // A model this build has no support for is not an error: the file is allowed to
+        // describe a radio you own but plugmatic cannot program yet, and it stays in the file
+        // waiting for that support to land. Reported once per model by the caller.
         var radios = s.Radios ?? [];
-        foreach (var r in radios.Where(r =>
-                     !r.Equals(UserChannelRadios.All, StringComparison.OrdinalIgnoreCase)
-                     && !knownRadios.Contains(r, StringComparer.OrdinalIgnoreCase)))
-            Err($"'radios': unknown radio '{r}' " +
-                $"(known: {string.Join(", ", knownRadios.OrderBy(x => x, StringComparer.Ordinal))}, " +
-                $"or '{UserChannelRadios.All}')");
 
         // ---- TX frequency: explicit, or rx + offset, or rx. If both are given they must agree.
         long offsetHz = 0;
@@ -264,6 +312,17 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
 
         // ---- tones
         var (rxTone, txTone) = ResolveTones(s, Err);
+
+        bool wide = true;
+        if (!string.IsNullOrWhiteSpace(s.Bandwidth))
+        {
+            switch (s.Bandwidth.Trim().ToLowerInvariant().Replace(" ", "").Replace("khz", ""))
+            {
+                case "wide" or "25": wide = true; break;
+                case "narrow" or "12.5": wide = false; break;
+                default: Err($"'bandwidth' '{s.Bandwidth}' is not wide (25 kHz) or narrow (12.5 kHz)"); break;
+            }
+        }
 
         // ---- DMR
         bool isDigital = s.Dmr is not null;
@@ -306,39 +365,23 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
                 }
             }
 
-            if (s.Bandwidth is not null)
-                Err("'bandwidth' does not apply to a DMR channel (DMR is always 12.5 kHz)");
-            if (s.Mode is not null)
-                Err("'mode' does not apply to a DMR channel — DMR is its own modulation");
+            // DMR is always 12.5 kHz, so "narrow" here is redundant but true and there is no
+            // reason to reject it. "wide" is a false statement about the channel.
+            if (s.Bandwidth is not null && wide)
+                Err($"'bandwidth: {s.Bandwidth}' is wrong for a DMR channel — DMR is always " +
+                    "12.5 kHz (narrow). Say 'narrow', or leave it out.");
+            if (s.Modulation is not null)
+                Err("'modulation' does not apply to a DMR channel — DMR is its own modulation");
             if (s.Tone is not null || s.RxTone is not null || s.TxTone is not null)
                 Err("CTCSS/DCS tones do not apply to a DMR channel — " +
                     "use 'dmr.colorCode' instead, which is what squelches a digital channel");
         }
 
         // ---- power / bandwidth / squelch / admit
-        PowerLevel? power = null;
-        if (!string.IsNullOrWhiteSpace(s.Power))
-        {
-            if (Enum.TryParse<PowerLevel>(s.Power.Trim(), ignoreCase: true, out var parsed)) power = parsed;
-            else Err($"'power' '{s.Power}' is not one of: " +
-                     string.Join(", ", Enum.GetNames<PowerLevel>().Select(n => n.ToLowerInvariant())));
-        }
-
-        bool wide = true;
-        if (!string.IsNullOrWhiteSpace(s.Bandwidth))
-        {
-            switch (s.Bandwidth.Trim().ToLowerInvariant().Replace(" ", "").Replace("khz", ""))
-            {
-                case "wide" or "25": wide = true; break;
-                case "narrow" or "12.5": wide = false; break;
-                default: Err($"'bandwidth' '{s.Bandwidth}' is not wide (25 kHz) or narrow (12.5 kHz)"); break;
-            }
-        }
-
         var mode = EmissionMode.Fm;
-        if (!string.IsNullOrWhiteSpace(s.Mode))
+        if (!string.IsNullOrWhiteSpace(s.Modulation))
         {
-            mode = s.Mode.Trim().ToLowerInvariant() switch
+            mode = s.Modulation.Trim().ToLowerInvariant() switch
             {
                 "fm" or "nfm" => EmissionMode.Fm,
                 "am" => EmissionMode.Am,
@@ -349,10 +392,23 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
             };
             EmissionMode Unknown()
             {
-                Err($"'mode' '{s.Mode}' is not one of: fm, am, usb, lsb, cw");
+                Err($"'modulation' '{s.Modulation}' is not one of: fm, am, usb, lsb, cw");
                 return EmissionMode.Fm;
             }
         }
+
+        PowerLevel? power = null;
+        if (!string.IsNullOrWhiteSpace(s.Power))
+        {
+            if (Enum.TryParse<PowerLevel>(s.Power.Trim(), ignoreCase: true, out var parsed)) power = parsed;
+            else Err($"'power' '{s.Power}' is not one of: " +
+                     string.Join(", ", Enum.GetNames<PowerLevel>().Select(n => n.ToLowerInvariant())));
+        }
+
+        // Where the rules fix the emission, the frequency and the modulation have to agree.
+        // That is true whichever radio carries the channel, so it belongs in this pass.
+        if (!isDigital && rx.Hz != 0 && BandPlan.ModulationConflict(rx, mode) is { } clash)
+            Err($"'modulation': {clash}");
 
         int squelch = 3;
         if (s.Squelch is { } sq)
@@ -398,7 +454,7 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
             Power = power,
             TxEnabled = s.TxEnabled ?? true,
             WideBandwidth = wide,
-            Mode = mode,
+            Modulation = mode,
             Squelch = squelch,
             Admit = admit,
             Zone = string.IsNullOrWhiteSpace(s.Zone) ? null : s.Zone.Trim(),
@@ -549,42 +605,73 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
     // ------------------------------------------------------------------ phase 2
 
     /// <summary>
-    /// Check the channels bound for one radio against that radio's limits. Returns the
-    /// problems; an empty list means every channel targeting `caps.Model` can be programmed.
+    /// What one radio makes of the channels aimed at it. Errors mean the file is wrong and
+    /// the build stops; warnings mean this particular radio cannot carry a channel and will
+    /// be built without it.
     /// </summary>
-    public IReadOnlyList<string> Validate(RadioCapabilities caps)
+    public sealed record RadioCheck(IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings)
+    {
+        public bool Ok => Errors.Count == 0;
+    }
+
+    /// <summary>
+    /// Why this radio cannot carry this channel, if it cannot. These are facts about the
+    /// hardware — a band it does not reach, a modulation it does not have — as opposed to
+    /// mistakes in the file.
+    /// </summary>
+    private static List<string> IncompatibleReasons(ResolvedUserChannel c, RadioCapabilities caps)
+    {
+        var reasons = new List<string>();
+        if (!caps.CanReceive(c.Rx))
+            reasons.Add($"RX {c.Rx} MHz is outside its range ({caps.RxBandSummary})");
+        else if (c.TxEnabled && !caps.InBand(c.Tx))
+            reasons.Add($"TX {c.Tx} MHz is outside its transmit bands ({caps.TxBandSummary}) — " +
+                        "set 'txEnabled: false' to keep it as a listen-only channel");
+        if (!c.IsDigital && !caps.SupportsMode(c.Modulation))
+            reasons.Add($"it has no {c.Modulation.ToString().ToUpperInvariant()} " +
+                        $"(this radio does {string.Join("/", caps.Modes).ToUpperInvariant()})");
+        if (c.IsDigital && !caps.SupportsDigital)
+            reasons.Add("this is a DMR channel and that radio is analog-only");
+        if (!c.IsDigital && !caps.SupportsInvertedDcs
+            && (c.RxTone is { Kind: ToneKind.Dcs, Inverted: true }
+                || c.TxTone is { Kind: ToneKind.Dcs, Inverted: true }))
+            reasons.Add("it has no representation for an inverted DCS code");
+        return reasons;
+    }
+
+    /// <summary>
+    /// Check the channels aimed at one radio.
+    ///
+    /// Whether an incompatibility is an error or a warning depends on how the channel asked
+    /// for the radio. `radios: [all]` means "every radio that can" — a radio that cannot is
+    /// skipped with a warning, which is the whole point of writing `all`. Naming a radio
+    /// explicitly means you meant that radio, so a channel it cannot carry is a mistake in
+    /// the file and stops the build.
+    /// </summary>
+    public RadioCheck Validate(RadioCapabilities caps)
     {
         var errors = new List<string>();
+        var warnings = new List<string>();
+
         foreach (var c in For(caps.Model))
         {
             void Err(string m) => errors.Add($"{c.Where} on {caps.Model}: {m}");
 
+            var reasons = IncompatibleReasons(c, caps);
+            if (reasons.Count > 0)
+            {
+                string why = string.Join("; ", reasons);
+                if (c.NamesRadioExplicitly(caps.Model))
+                    Err($"this channel names {caps.Model}, but {why}");
+                else
+                    warnings.Add($"{c.Where}: not programmed on {caps.Model} — {why}");
+                continue;   // nothing else about this radio is worth saying
+            }
+
+            // ---- mistakes in the file, which no radio can work around
             if (c.NameFor(caps.MaxNameLength) is null)
                 Err($"name is {c.Name.Length} characters but this radio shows " +
                     $"{caps.MaxNameLength} — add a 'shortName' of at most {caps.MaxNameLength}");
-
-            if (!caps.CanReceive(c.Rx))
-                Err($"RX {c.Rx} MHz is outside this radio's range ({caps.RxBandSummary})");
-            if (c.TxEnabled && !caps.InBand(c.Tx))
-                Err($"TX {c.Tx} MHz is outside this radio's transmit bands ({caps.TxBandSummary}) — " +
-                    "fix the frequency or set 'txEnabled: false'");
-
-            if (c.Power is { } p && !caps.PowerLevels.Contains(p))
-                Err($"power '{p.ToString().ToLowerInvariant()}' is not a step this radio has " +
-                    $"({string.Join(", ", caps.PowerLevels.Select(l => l.ToString().ToLowerInvariant()))})");
-
-            if (!c.IsDigital && !caps.SupportsMode(c.Mode))
-                Err($"mode {c.Mode.ToString().ToUpperInvariant()} is not something this radio " +
-                    $"can do ({string.Join("/", caps.Modes).ToUpperInvariant()})");
-
-            if (c.IsDigital && !caps.SupportsDigital)
-                Err("this is a DMR channel and this radio is analog-only — " +
-                    $"drop '{caps.Model}' from its 'radios' list");
-
-            if (!c.IsDigital && !caps.SupportsInvertedDcs
-                && (c.RxTone is { Kind: ToneKind.Dcs, Inverted: true }
-                    || c.TxTone is { Kind: ToneKind.Dcs, Inverted: true }))
-                Err("this radio has no representation for an inverted DCS code");
 
             // A channel in no zone is unreachable from the front panel of a zoned radio: the
             // zone list is the only way to select one. Radios without zones ignore the field.
@@ -605,17 +692,28 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
             foreach (var e in CodeplugValidator.FrequencyClassErrors(
                          Materialise(c, caps, contactName: null), caps))
                 Err(e);
+
+            // Power is the one case with a sensible fallback: the operator asked for a step
+            // this radio does not have, and the nearest one it does have is what they meant.
+            if (c.Power is { } p && !caps.PowerLevels.Contains(p))
+                warnings.Add($"{c.Where}: {caps.Model} has no '{p.ToString().ToLowerInvariant()}' " +
+                             $"power step; using '{caps.NearestPower(p).ToString().ToLowerInvariant()}'");
         }
-        return errors;
+
+        return new RadioCheck(errors, warnings);
     }
+
+    /// <summary>The channels this radio can actually be built with, incompatibilities removed.</summary>
+    public IReadOnlyList<ResolvedUserChannel> Buildable(RadioCapabilities caps) =>
+        [.. For(caps.Model).Where(c => IncompatibleReasons(c, caps).Count == 0)];
 
     /// <summary>Throwing form of <see cref="Validate"/>.</summary>
     public void ValidateOrThrow(RadioCapabilities caps)
     {
-        var errors = Validate(caps);
-        if (errors.Count > 0)
+        var check = Validate(caps);
+        if (!check.Ok)
             throw new UserChannelException(
-                $"{errors.Count} problem(s) with user channels on {caps.Model}:", errors);
+                $"{check.Errors.Count} problem(s) with user channels on {caps.Model}:", check.Errors);
     }
 
     // ------------------------------------------------------------------ materialise
@@ -646,7 +744,7 @@ public sealed class UserChannelSet(IReadOnlyList<ResolvedUserChannel> channels)
             : new AnalogChannel
             {
                 WideBandwidth = c.WideBandwidth,
-                Mode = c.Mode,
+                Mode = c.Modulation,
                 RxTone = c.RxTone,
                 TxTone = c.TxTone,
                 Admit = c.Admit ?? AdmitCriterion.Always,

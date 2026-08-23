@@ -1,10 +1,13 @@
 # plugmatic — your own channels.
 #
-# These are merged into every build alongside the generated repeater, GMRS and NOAA
-# channels. Yours take the low memory slots and win any name collision.
+# These are merged into every build alongside the generated repeater, calling, GMRS
+# and NOAA channels. Yours take the low memory slots and win any collision.
 #
-# Check this file at any time, without hardware:
-#     plugmatic channels check --file channels.yaml
+# This same list can live as a `channels:` section in your profile, which keeps the
+# whole build in one file. Both are read; this one is for a list kept separately.
+#
+# Check at any time, without hardware or network:
+#     plugmatic channels check
 #
 # Required: name, rx, radios (and zone, on radios that have zones).
 channels:
@@ -26,6 +29,7 @@ channels:
       rx: { type: ctcss, tone: 103.5 }
     power: high
     bandwidth: wide          # wide (25 kHz, default) | narrow (12.5 kHz)
+    modulation: fm           # fm (default) | am | usb | lsb | cw
     admit: channel-free      # always (default) | channel-free | tone
     radios: [all]
     zone: Personal
@@ -62,6 +66,23 @@ channels:
     radios: [all]
     zone: Personal
 
+  # --- a radio plugmatic cannot program yet ------------------------------------
+  # Naming an unsupported model is a warning, not an error: the channel waits in the
+  # file until that radio is supported, and every other radio still builds.
+  - name: WWV 10 MHz
+    shortName: WWV 10
+    rx: 10
+    modulation: am
+    txEnabled: false
+    radios: [thd75a]
+    zone: NIST
+
+# `radios: [all]` means "every radio that can". A radio that cannot reach the
+# frequency, or has no such modulation, is skipped with a warning. Naming a radio
+# outright means you meant it, so one that cannot carry the channel is an error.
+#
 # Fields not shown: `squelch` (0-15, default 3), `dmr.rxGroupList` (defaults to the
 # generated "RX All"), `dmr.talkgroup.type` (group | private — Parrot-style test
 # talkgroups are private), and `tone.*.polarity` (normal | inverted, DCS only).
+# Power steps: extralow | low | medium | high | turbo — a radio without the one you
+# ask for uses its nearest, and says so.

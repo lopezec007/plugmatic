@@ -65,11 +65,23 @@ public static class DoctorCommand
         Console.WriteLine("        radio answers nothing at all. (Recommendation courtesy of CHIRP.)");
         Console.WriteLine();
 
-        // RepeaterBook token (warn only)
-        bool hasToken = Services.CredentialStore.TryGet("repeaterbook.token", out _);
-        Check("RepeaterBook token configured", hasToken,
+        // Provider credentials (warn only). Report the *source* as well as the presence:
+        // with three places a key can come from, "configured" on its own is not enough to
+        // debug with, and a stale credential-store entry looks identical to a fresh .env.
+        var rb = Services.CredentialStore.Resolve(Secrets.RepeaterBookToken);
+        Check($"RepeaterBook token configured{Source(rb.Source)}", rb.Value is not null,
+              $"put {Secrets.RepeaterBookToken.PrimaryEnvName}=rbuapp_… in .env, or " +
               "plugmatic config set repeaterbook.token <token>   (fetch/build need it; read/write don't)",
               warnOnly: true);
+
+        var bm = Services.CredentialStore.Resolve(Secrets.BrandMeisterKey);
+        Check($"BrandMeister key configured{Source(bm.Source)}", bm.Value is not null,
+              $"optional — put {Secrets.BrandMeisterKey.PrimaryEnvName}=… in .env. The static-talkgroup " +
+              "endpoint answers unauthenticated, so this is identification, not access.",
+              warnOnly: true);
+
+        static string Source(SecretSource source) =>
+            source == SecretSource.None ? "" : $" (from {Secrets.Describe(source)})";
 
         // Cache healthy
         bool cacheOk = true;

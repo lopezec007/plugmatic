@@ -382,15 +382,27 @@ public class UserChannelParseTests
             """, "do not apply to a DMR channel");
 
     [Fact]
-    public void Bandwidth_does_not_belong_on_a_dmr_channel()
-        => AssertError("""
+    public void A_dmr_channel_may_be_called_narrow_but_never_wide()
+    {
+        // DMR is always 12.5 kHz. Saying so is redundant, not wrong, and there is no reason
+        // to reject a true statement; "wide" is a false one.
+        AssertError("""
             channels:
               - name: T
                 rx: 447.325
                 bandwidth: wide
                 dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: A, id: 1 } }
                 radios: [d878uv]
-            """, "does not apply to a DMR channel");
+            """, "DMR is always 12.5 kHz");
+        Assert.Empty(Errors("""
+            channels:
+              - name: T
+                rx: 447.325
+                bandwidth: narrow
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: A, id: 1 } }
+                radios: [d878uv]
+            """));
+    }
 
     // ---------------------------------------------------------------- misc fields
 
@@ -412,13 +424,26 @@ public class UserChannelParseTests
     }
 
     [Fact]
-    public void An_unknown_radio_name_is_a_typo_worth_reporting()
-        => AssertError("""
+    public void A_radio_this_build_cannot_program_is_a_warning_not_an_error()
+    {
+        // The file may legitimately describe a radio you own and plugmatic cannot program
+        // yet; those channels wait for support rather than blocking every other radio.
+        var set = Load("""
             channels:
               - name: A
                 rx: 146.520
-                radios: [uv5ra]
-            """, "unknown radio 'uv5ra'");
+                radios: [thd75a]
+              - name: B
+                rx: 146.540
+                radios: [thd75a]
+            """);
+        Assert.Equal(2, set.Count);
+        var w = Assert.Single(set.Warnings);          // once per model, not once per channel
+        Assert.Contains("No support for radio 'thd75a' yet", w);
+        Assert.Contains("no codec or protocol", w);
+        Assert.Contains("2 channel(s)", w);
+        Assert.Empty(set.For("uv5r"));
+    }
 
     [Fact]
     public void Duplicate_names_across_the_set_are_rejected()
@@ -456,7 +481,7 @@ public class UserChannelParseTests
 /// <summary>Phase 2: the checks whose answer depends on which radio is being programmed.</summary>
 public class UserChannelRadioTests
 {
-    private static readonly string[] Known = ["d878uv", "dm32uv", "uv5r"];
+    private static readonly string[] Known = ["d878uv", "dm32uv", "uv5r", "wide-rx"];
     private static readonly RadioCapabilities D878 = D878uvCodec.Instance.Capabilities;
     private static readonly RadioCapabilities Dm32 = Dm32uvCodec.Instance.Capabilities;
     private static readonly RadioCapabilities Uv5r = Uv5rCodec.Instance.Capabilities;
@@ -465,9 +490,17 @@ public class UserChannelRadioTests
 
     private static void AssertError(string yaml, RadioCapabilities caps, string fragment)
     {
-        var errors = Load(yaml).Validate(caps);
+        var errors = Load(yaml).Validate(caps).Errors;
         Assert.True(errors.Any(e => e.Contains(fragment, StringComparison.OrdinalIgnoreCase)),
             $"expected an error containing '{fragment}', got:\n  " + string.Join("\n  ", errors));
+    }
+
+    private static void AssertWarning(string yaml, RadioCapabilities caps, string fragment)
+    {
+        var check = Load(yaml).Validate(caps);
+        Assert.True(check.Ok, "expected a warning, not an error: " + string.Join("; ", check.Errors));
+        Assert.True(check.Warnings.Any(w => w.Contains(fragment, StringComparison.OrdinalIgnoreCase)),
+            $"expected a warning containing '{fragment}', got:\n  " + string.Join("\n  ", check.Warnings));
     }
 
     [Fact]
@@ -482,24 +515,55 @@ public class UserChannelRadioTests
         var set = Load("""
             channels: [{ name: Home Simplex, shortName: HOME, rx: 146.52, radios: [all], zone: Z }]
             """);
-        Assert.Empty(set.Validate(Uv5r));
-        Assert.Empty(set.Validate(D878));
+        Assert.Empty(set.Validate(Uv5r).Errors);
+        Assert.Empty(set.Validate(D878).Errors);
         var c = set.Channels.Single();
         Assert.Equal("HOME", c.NameFor(Uv5r.MaxNameLength));           // narrow display
         Assert.Equal("Home Simplex", c.NameFor(D878.MaxNameLength));   // wide one keeps the full name
     }
 
+    // `radios: [all]` means "every radio that can". A radio that cannot is skipped with a
+    // warning — that is the entire point of writing `all` instead of a list.
     [Fact]
-    public void Out_of_band_receive_is_reported_against_the_radios_own_range()
-        => AssertError("""
+    public void Out_of_band_on_an_all_radios_channel_is_a_warning_and_a_skip()
+    {
+        AssertWarning("""
             channels: [{ name: Six Metre, rx: 52.525, radios: [all], zone: Z }]
-            """, D878, "outside this radio's range (136-174, 400-480 MHz)");
+            """, D878, "outside its range (136-174, 400-480 MHz)");
+        Assert.Empty(Load("""
+            channels: [{ name: Six Metre, rx: 52.525, radios: [all], zone: Z }]
+            """).Buildable(D878));
+    }
+
+    // Naming a radio outright means you meant that radio, so one it cannot carry is a
+    // mistake in the file rather than a radio that cannot come along.
+    [Fact]
+    public void Out_of_band_on_an_explicitly_named_radio_is_an_error()
+        => AssertError("""
+            channels: [{ name: Six Metre, rx: 52.525, radios: [d878uv], zone: Z }]
+            """, D878, "this channel names d878uv, but RX 52.525000 MHz is outside its range");
 
     [Fact]
     public void Out_of_band_transmit_suggests_the_receive_only_escape_hatch()
-        => AssertError("""
-            channels: [{ name: Airband, rx: 121.5, radios: [all], zone: Z }]
-            """, D878, "set 'txEnabled: false'");
+    {
+        // Every radio here receives exactly where it transmits, so reaching this message
+        // needs one that listens wider — which is what RxBands exists for.
+        var wideRx = D878 with
+        {
+            Model = "wide-rx",
+            RxBands = [new BandRange(Frequency.FromMHz(108m), Frequency.FromMHz(520m))],
+        };
+        var errors = Load("""
+            channels: [{ name: Airband, rx: 121.5, modulation: am, radios: [wide-rx], zone: Z }]
+            """).Validate(wideRx).Errors;
+        Assert.Contains(errors, e => e.Contains("set 'txEnabled: false'"));
+
+        // ...and with transmit off it is a perfectly good listening channel.
+        Assert.Empty(Load("""
+            channels: [{ name: Airband, rx: 121.5, modulation: am, txEnabled: false,
+                         radios: [wide-rx], zone: Z }]
+            """).Validate(wideRx with { Modes = [EmissionMode.Fm, EmissionMode.Am] }).Errors);
+    }
 
     [Fact]
     public void A_receive_only_channel_is_not_held_to_the_transmit_bands()
@@ -509,32 +573,50 @@ public class UserChannelRadioTests
         var set = Load("""
             channels: [{ name: WX, rx: 162.55, txEnabled: false, radios: [all], zone: Z }]
             """);
-        Assert.Empty(set.Validate(D878));
+        Assert.Empty(set.Validate(D878).Errors);
     }
 
     [Fact]
-    public void A_power_step_the_radio_does_not_have_is_refused()
+    public void A_power_step_the_radio_lacks_is_clamped_with_a_warning_not_refused()
     {
-        AssertError("""
+        // Power is the one incompatibility with a sensible fallback: the operator asked for
+        // as much (or as little) as possible, and the nearest step is what they meant.
+        AssertWarning("""
             channels: [{ name: A, rx: 146.52, power: turbo, radios: [all], zone: Z }]
-            """, Dm32, "not a step this radio has (low, medium, high)");
-        AssertError("""
-            channels: [{ name: A, rx: 146.52, power: medium, radios: [all], zone: Z }]
-            """, Uv5r, "not a step this radio has (low, high)");
+            """, Dm32, "has no 'turbo' power step; using 'high'");
+        AssertWarning("""
+            channels: [{ name: A, rx: 146.52, power: extralow, radios: [all], zone: Z }]
+            """, Uv5r, "has no 'extralow' power step; using 'low'");
+        // The channel is still built, at the clamped level.
+        var ch = UserChannelSet.Materialise(
+            Load("""
+                channels: [{ name: A, rx: 146.52, power: extralow, radios: [all], zone: Z }]
+                """).Channels[0], Uv5r, null);
+        Assert.Equal(PowerLevel.Low, ch.Power);
+
         Assert.Empty(Load("""
             channels: [{ name: A, rx: 146.52, power: turbo, radios: [all], zone: Z }]
-            """).Validate(D878));
+            """).Validate(D878).Errors);
     }
 
     [Fact]
     public void A_dmr_channel_cannot_go_on_an_analog_only_radio()
-        => AssertError("""
+    {
+        AssertWarning("""
             channels:
               - name: TG
                 rx: 447.325
                 dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: A, id: 1 } }
                 radios: [all]
             """, Uv5r, "analog-only");
+        AssertError("""
+            channels:
+              - name: TG
+                rx: 447.325
+                dmr: { colorCode: 1, timeSlot: 1, talkgroup: { name: A, id: 1 } }
+                radios: [uv5r]
+            """, Uv5r, "this channel names uv5r");
+    }
 
     [Fact]
     public void A_zone_is_required_where_zones_are_how_you_reach_a_channel()
@@ -545,21 +627,21 @@ public class UserChannelRadioTests
         // The UV-5R has no zone concept, so it neither needs one nor cares how wide it is.
         Assert.Empty(Load("""
             channels: [{ name: A, rx: 146.52, radios: [all] }]
-            """).Validate(Uv5r));
+            """).Validate(Uv5r).Errors);
         Assert.Empty(Load("""
             channels: [{ name: A, rx: 146.52, radios: [all], zone: A Very Long Zone Name }]
-            """).Validate(Uv5r));
+            """).Validate(Uv5r).Errors);
     }
 
     [Fact]
     public void Inverted_dcs_is_refused_where_the_format_cannot_hold_it()
     {
-        AssertError("""
+        AssertWarning("""
             channels: [{ name: A, rx: 146.52, txTone: D023I, radios: [all] }]
             """, Uv5r, "no representation for an inverted DCS code");
         Assert.Empty(Load("""
             channels: [{ name: A, rx: 146.52, txTone: D023I, radios: [all], zone: Z }]
-            """).Validate(D878));
+            """).Validate(D878).Errors);
     }
 
     [Fact]
@@ -591,8 +673,8 @@ public class UserChannelRadioTests
                 radios: [d878uv]
                 zone: Z
             """);
-        Assert.Empty(set.Validate(Uv5r));       // not addressed to it
-        Assert.Empty(set.Validate(D878));
+        Assert.Empty(set.Validate(Uv5r).Errors);       // not addressed to it
+        Assert.Empty(set.Validate(D878).Errors);
         Assert.Empty(set.For("uv5r"));
         Assert.Single(set.For("d878uv"));
     }
@@ -646,7 +728,7 @@ public class UserChannelMergeTests
     {
         caps ??= Dm32;
         var set = UserChannelSet.LoadText(yaml, Known, "test.yaml");
-        Assert.Empty(set.Validate(caps));
+        Assert.Empty(set.Validate(caps).Errors);
         var builder = new CodeplugBuilder(caps, new GeneralSettings { RadioId = 3217632, Callsign = "TEST" });
         return builder.Build(Repeaters(), BuildProfile.ColoradoDefault(),
                              new GmrsPolicy(gmrsTx, "2026-08-01T00:00:00Z"), set);
@@ -830,7 +912,7 @@ public class UserChannelMergeTests
 
         Assert.DoesNotContain(result.Codeplug.Channels, c => c.Name == "TG");
         Assert.Contains(result.Codeplug.Channels, c => c.Name == "Simplex");
-        Assert.Contains(result.Notes, n => n.Contains("analog-only"));
+        Assert.Contains(set.Validate(Uv5r).Warnings, w => w.Contains("analog-only"));
         Assert.Empty(result.Codeplug.Contacts);
     }
 
@@ -924,7 +1006,7 @@ public class ChannelOrderingTests
     private static BuildResult Build(RadioCapabilities caps, string? yaml = null)
     {
         var set = yaml is null ? UserChannelSet.Empty : UserChannelSet.LoadText(yaml, Known, "test.yaml");
-        Assert.Empty(set.Validate(caps));
+        Assert.Empty(set.Validate(caps).Errors);
         var builder = new CodeplugBuilder(caps, new GeneralSettings { RadioId = 3217632, Callsign = "TEST" });
         return builder.Build(Repeaters(), BuildProfile.ColoradoDefault(),
                              new GmrsPolicy(true, "2026-08-01T00:00:00Z"), set);
@@ -1207,14 +1289,14 @@ public class HamCallingTests
             channels:
               - name: 20m SSB
                 rx: 14.285
-                mode: usb
+                modulation: usb
                 radios: [dm32uv]
                 zone: HF
             """, ["dm32uv"], "test.yaml");
-        Assert.Equal(EmissionMode.Usb, set.Channels.Single().Mode);
+        Assert.Equal(EmissionMode.Usb, set.Channels.Single().Modulation);
 
-        var errors = set.Validate(Dm32);
-        Assert.Contains(errors, e => e.Contains("mode USB is not something this radio can do (FM)"));
+        var errors = set.Validate(Dm32).Errors;
+        Assert.Contains(errors, e => e.Contains("it has no USB"));
     }
 }
 
@@ -1226,7 +1308,7 @@ public class StandardChannelOverlapTests
     private static BuildResult Build(string yaml)
     {
         var set = UserChannelSet.LoadText(yaml, ["dm32uv"], "test.yaml");
-        Assert.Empty(set.Validate(Dm32));
+        Assert.Empty(set.Validate(Dm32).Errors);
         return new CodeplugBuilder(Dm32, new GeneralSettings())
             .Build([], BuildProfile.ColoradoDefault(), new GmrsPolicy(true, "2026-08-01T00:00:00Z"), set);
     }
@@ -1267,5 +1349,66 @@ public class StandardChannelOverlapTests
         Assert.Contains(result.Notes, n =>
             n.Contains("70cm FM Call") && n.Contains("'Club Simplex'") && n.Contains("both are programmed"));
         Assert.Empty(CodeplugValidator.Validate(result.Codeplug, Dm32));
+    }
+}
+
+/// <summary>Modulation against the frequency, where the rules fix it. [spec §6.3.8]</summary>
+public class BandPlanTests
+{
+    private static readonly string[] Known = ["d878uv", "dm32uv", "uv5r"];
+
+    private static List<string> Errors(string yaml)
+    {
+        try { UserChannelSet.LoadText(yaml, Known, "test.yaml"); return []; }
+        catch (UserChannelException e) { return [.. e.Errors]; }
+    }
+
+    [Theory]
+    [InlineData(462.5625, "cw", "GMRS/FRS")]      // the user's own example
+    [InlineData(467.5625, "usb", "GMRS/FRS")]
+    [InlineData(162.550, "am", "the NOAA weather band")]
+    [InlineData(156.800, "cw", "marine VHF")]
+    [InlineData(151.880, "usb", "MURS")]
+    [InlineData(10.125, "usb", "the 30m band")]   // 30m carries no phone at all
+    [InlineData(5.3465, "lsb", "the 60m channels")]
+    [InlineData(121.500, "fm", "the aviation band")]
+    public void A_modulation_the_rules_forbid_here_is_an_error(double mhz, string mod, string service)
+    {
+        var errors = Errors($$"""
+            channels: [{ name: X, rx: {{mhz}}, modulation: {{mod}}, txEnabled: false,
+                         radios: [all], zone: Z }]
+            """);
+        var e = Assert.Single(errors);
+        Assert.Contains(service, e);
+        Assert.Contains(mod.ToUpperInvariant(), e);
+    }
+
+    [Theory]
+    [InlineData(462.5625, "fm")]      // GMRS is FM
+    [InlineData(162.550, "fm")]       // so is NOAA
+    [InlineData(10.125, "cw")]        // 30m CW is exactly right
+    [InlineData(5.3465, "usb")]       // 60m is USB
+    [InlineData(121.500, "am")]       // aviation is AM
+    [InlineData(146.520, "fm")]       // 2m: the rules leave the choice to you
+    [InlineData(144.200, "usb")]      // ...including here, where the band plan says SSB
+    [InlineData(14.285, "usb")]
+    [InlineData(2.500, "am")]         // WWV: outside every allocation this table constrains
+    public void What_the_rules_permit_passes(double mhz, string mod)
+        => Assert.Empty(Errors($$"""
+            channels: [{ name: X, rx: {{mhz}}, modulation: {{mod}}, txEnabled: false,
+                         radios: [all], zone: Z }]
+            """));
+
+    [Fact]
+    public void Nothing_plugmatic_generates_violates_its_own_band_rules()
+    {
+        // The calling table and the GMRS/NOAA sets have to pass the same check the operator's
+        // channels do — an easy thing to get wrong when adding an entry later.
+        foreach (var f in HamCallingFrequencies.All)
+            Assert.Null(BandPlan.ModulationConflict(Frequency.FromMHz(f.MHz), f.Mode));
+        foreach (var hz in CodeplugValidator.NoaaFrequenciesHz
+                     .Concat(CodeplugValidator.Gmrs462InterstitialsHz)
+                     .Concat(CodeplugValidator.Gmrs467InterstitialsHz))
+            Assert.Null(BandPlan.ModulationConflict(new Frequency(hz), EmissionMode.Fm));
     }
 }

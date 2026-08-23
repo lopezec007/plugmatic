@@ -1,0 +1,27 @@
+[
+    {
+        "talkgroup": "3171",
+        "slot": "2",
+        "repeaterid": "310541"
+    },
+    {
+        "talkgroup": "3108",
+        "slot": "2",
+        "repeaterid": "310541"
+    },
+    {
+        "talkgroup": "310891",
+        "slot": "1",
+        "repeaterid": "310541"
+    },
+    {
+        "talkgroup": "31088",
+        "slot": "1",
+        "repeaterid": "310541"
+    },
+    {
+        "talkgroup": "98003",
+        "slot": "1",
+        "repeaterid": "310541"
+    }
+]

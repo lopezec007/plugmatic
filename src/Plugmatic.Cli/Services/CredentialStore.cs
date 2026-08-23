@@ -11,7 +11,15 @@ namespace Plugmatic.Cli.Services;
 /// </summary>
 public static class CredentialStore
 {
-    public static readonly string[] KnownSecretKeys = ["repeaterbook.token", "brandmeister.apikey"];
+    public static readonly string[] KnownSecretKeys = [.. Secrets.All.Select(s => s.ConfigKey)];
+
+    /// <summary>
+    /// The full lookup: environment, then the project `.env`, then this store. Returns the
+    /// source alongside the value so `doctor` can report where a credential came from — the
+    /// value itself never leaves this call.
+    /// </summary>
+    public static (string? Value, SecretSource Source) Resolve(SecretSpec spec) =>
+        Secrets.Resolve(spec, key => TryGet(key, out var v) ? v : null);
 
     public static bool IsSecretKey(string key) => KnownSecretKeys.Contains(key, StringComparer.OrdinalIgnoreCase);
 

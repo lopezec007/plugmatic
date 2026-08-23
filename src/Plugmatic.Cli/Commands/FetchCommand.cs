@@ -1,5 +1,6 @@
 using System.CommandLine;
 using Plugmatic.Cli.Services;
+using Plugmatic.Core;
 using Plugmatic.Core.Model;
 using Plugmatic.Location;
 using Plugmatic.Providers;
@@ -56,8 +57,8 @@ public static class FetchCommand
         state ??= NearestStateByZipTable(center);
         if (state is null) throw new CliError("Cannot determine US state for this location.", 1);
 
-        CredentialStore.TryGet("repeaterbook.token", out var token);
-        CredentialStore.TryGet("brandmeister.apikey", out var bmKey);
+        var (token, _) = CredentialStore.Resolve(Secrets.RepeaterBookToken);
+        var (bmKey, _) = CredentialStore.Resolve(Secrets.BrandMeisterKey);
 
         var cache = new ProviderCache();
         var fetcher = new ProviderFetcher(cache, offline);

@@ -18,3 +18,6 @@ __pycache__/
 
 # Local Python venv for the approved RepeaterBook client
 .venv/
+
+# Config
+*.yaml

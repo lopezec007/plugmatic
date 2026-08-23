@@ -98,7 +98,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // channel is the one that gets disambiguated, never the operator's), they are placed
         // at the low memory slots where a zone-less radio can actually reach them, and their
         // zones exist before the repeater pass so a city zone merges instead of duplicating.
-        var mine = userChannels?.For(caps.Model) ?? [];
+        var mine = userChannels?.Buildable(caps) ?? [];
         foreach (var uc in mine)
         {
             string? contactName = null;
@@ -248,7 +248,10 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             foreach (var (num, mhz) in Gmrs462Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
-                    caps.NearestPower(PowerLevel.Medium), wide: true, caps.MaxNameLength, userSignatures, userFrequencies, notes);     // 5 W ERP class: never High
+                    // 5 W ERP class, and 12.5 kHz: the 462 interstitials are narrowband
+                    // channels under Part 95E, unlike the 20 kHz main channels below.
+                    caps.NearestPower(PowerLevel.Medium), wide: false, caps.MaxNameLength,
+                    userSignatures, userFrequencies, notes);
             foreach (var (num, mhz) in Gmrs467Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
                     gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,

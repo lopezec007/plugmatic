@@ -34,14 +34,19 @@ plugmatic write --radio dm32uv --plug <run-dir>      # program (auto pre-write b
 ```
 
 Your own channels — a club repeater, a family GMRS channel with its own tones — go in a
-YAML file that is merged into every build. Zones merge by name, so a channel asking for
-`zone: GMRS` lands with the standard GMRS 1-22 rather than in a zone of its own:
+`channels:` section of your profile, alongside the rest of the build's settings. Zones merge
+by name, so a channel asking for `zone: GMRS` lands with the standard GMRS 1-22 rather than
+in a zone of its own:
 
 ```sh
-plugmatic channels example --out ~/Plugmatic/config/channels.yaml   # commented template
-plugmatic channels check                                            # validate: no radio, no network
-plugmatic build --location 80525                                    # picked up automatically
+plugmatic channels example        # a commented template to paste into your profile
+plugmatic channels check          # validate: no radio, no network
+plugmatic build --location 80525  # your profile's channels are merged in
 ```
+
+`radios: [all]` means *every radio that can*: one that cannot reach the frequency or has no
+such modulation is skipped with a warning, and so is a radio plugmatic has no codec for yet.
+Naming a radio outright makes the same incompatibility an error.
 
 See [docs/user-channels.md](docs/user-channels.md) for the full field list and what is
 checked. `plugmatic channels check` validates against **every** radio the file targets, so
@@ -115,11 +120,29 @@ Turn them off with `hamCalling: false` in a profile.
 - **RadioID.net** (no key needed): DMR repeaters, color codes, embedded static
   talkgroups. Works out of the box.
 - **RepeaterBook** (primary for analog ham + GMRS): requires an approved app token —
-  request API access from RepeaterBook, then
-  `plugmatic config set repeaterbook.token <token>`. Without a token, plugmatic
+  request API access from RepeaterBook, then set `RB_TOKEN`. Without a token, plugmatic
   degrades gracefully to RadioID's DMR data and the fixed GMRS/NOAA channels.
-- **BrandMeister** (optional): `plugmatic config set brandmeister.apikey <key>` for
-  static-talkgroup enrichment where RadioID lacks it.
+- **BrandMeister** (optional): `BM_API_KEY`. Adds per-repeater static talkgroups with the
+  timeslots that repeater actually uses, instead of the profile's defaults. In a Colorado
+  build that is 23 of 41 DMR repeaters carrying 91 static talkgroup assignments.
+
+  As of 2026-08-22 the endpoint this uses — `/v2/device/{id}/talkgroup` — answers
+  **identically with no key, with a valid key, and with a bogus one**, and a key minted
+  today carries `scopes: []`. Setting it identifies you to BrandMeister; it does not
+  unlock anything. Static talkgroups work without it.
+
+### Credentials
+
+Each is read from, in order: the **environment**, the project **`.env`**, then the OS
+**credential store** (`plugmatic config set repeaterbook.token <token>`). `.env` beats the
+credential store so a key you have just written into the file in front of you is the one
+that gets used. Copy [.env.example](.env.example) to `.env` — it is gitignored — and run
+`plugmatic doctor`, which reports which source answered for each without printing values:
+
+```
+[ok  ] RepeaterBook token configured (from .env (/home/you/plugmatic/.env))
+[ok  ] BrandMeister key configured (from .env (/home/you/plugmatic/.env))
+```
 
 Responses are cached in SQLite for 7 days; `--offline` uses only the cache and never
 opens a socket.

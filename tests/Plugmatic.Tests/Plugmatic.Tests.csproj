@@ -18,6 +18,12 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- Real provider responses, captured from the live API so the parsers are pinned to
+       what the service actually sends rather than to what we assumed it sends. -->
+  <ItemGroup>
+    <None Include="fixtures\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\Plugmatic.Core\Plugmatic.Core.csproj" />
     <ProjectReference Include="..\..\src\Plugmatic.Location\Plugmatic.Location.csproj" />

@@ -18,7 +18,7 @@ Output is RepeaterBook's own export JSON field names, so
 
     tools/repeaterbook_fetch.py --state 08 [--gmrs] [--out FILE]
 
-The token is read from $REPEATERBOOK, else $TOKEN, else the same keys in ./.env.
+The token is read from $RB_TOKEN or $REPEATERBOOK, else the same keys in ./.env.
 """
 from __future__ import annotations
 
@@ -29,7 +29,8 @@ import os
 import pathlib
 import sys
 
-TOKEN_KEYS = ("REPEATERBOOK", "TOKEN")
+# Kept in step with Secrets.RepeaterBookToken on the C# side.
+TOKEN_KEYS = ("RB_TOKEN", "REPEATERBOOK")
 
 # RepeaterBook keys states by FIPS id; Plugmatic resolves locations to state names.
 STATE_FIPS = {
@@ -71,7 +72,7 @@ def load_token(env_path: pathlib.Path) -> str:
             if key.strip() in TOKEN_KEYS:
                 return value.strip().strip('"').strip("'")
     sys.exit(
-        "No RepeaterBook token. Set $REPEATERBOOK or put TOKEN=rbuapp_… in .env.\n"
+        "No RepeaterBook token. Set $RB_TOKEN, or put RB_TOKEN=rbuapp_… in .env.\n"
         "Tokens are minted per user, per approved application, at\n"
         "  https://www.repeaterbook.com/user/api_apps.php"
     )

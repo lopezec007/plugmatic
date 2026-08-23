@@ -255,16 +255,28 @@ public static class BrandMeister
                 apiKey is null ? null : ("Authorization", $"Bearer {apiKey}"), ct);
             return Parse(body);
         }
-        catch (ProviderException)
+        catch (Exception e) when (e is ProviderException or JsonException)
         {
-            return [];   // enrichment is best-effort
+            // Enrichment is best-effort: a repeater we cannot look up costs that repeater its
+            // static talkgroups, never the whole build.
+            return [];
         }
     }
 
+    /// <summary>
+    /// Total: any body that is not a well-formed array of talkgroup rows yields nothing.
+    /// A response is not a contract we control, and this one is optional enrichment — the
+    /// only wrong answer is throwing. Unknown fields (the live rows carry `repeaterid`) are
+    /// ignored rather than rejected.
+    /// </summary>
     public static List<(uint, int)> Parse(string json)
     {
         var result = new List<(uint, int)>();
-        if (JsonNode.Parse(json) is not JsonArray rows) return result;
+        if (string.IsNullOrWhiteSpace(json)) return result;
+        JsonNode? parsed;
+        try { parsed = JsonNode.Parse(json); }
+        catch (JsonException) { return result; }
+        if (parsed is not JsonArray rows) return result;
         foreach (var row in rows)
         {
             if (uint.TryParse(row?["talkgroup"]?.ToString(), out var tg)

@@ -1,4 +1,5 @@
 using Plugmatic.Core.Model;
+using YamlDotNet.RepresentationModel;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -68,13 +69,53 @@ public sealed class BuildProfile
     /// <summary>RX tone squelch on analog channels: none (default) | downlink.</summary>
     public RxTonePolicy RxTone { get; set; } = RxTonePolicy.None;
 
-    public static BuildProfile Load(string path) =>
-        new DeserializerBuilder()
+    /// <summary>
+    /// The `channels:` section, still as YAML text. Kept unparsed here because this loader
+    /// ignores unmatched properties — reasonable for profile settings, wrong for hand-written
+    /// channels where a misspelled key must not be silently dropped. It is handed to
+    /// <see cref="UserChannelSet"/>, which parses it strictly. Null when the profile has none.
+    /// </summary>
+    [YamlIgnore]
+    public string? ChannelsYaml { get; set; }
+
+    /// <summary>Where this profile came from, for error messages that name a file.</summary>
+    [YamlIgnore]
+    public string Source { get; set; } = "profile";
+
+    public static BuildProfile Load(string path)
+    {
+        var text = File.ReadAllText(path);
+        var profile = new DeserializerBuilder()
             .WithNamingConvention(CamelCaseNamingConvention.Instance)
             .IgnoreUnmatchedProperties()
             .Build()
-            .Deserialize<BuildProfile>(File.ReadAllText(path))
-        ?? throw new FormatException($"Empty profile: {path}");
+            .Deserialize<BuildProfile>(text)
+            ?? throw new FormatException($"Empty profile: {path}");
+        profile.ChannelsYaml = ExtractSection(text, "channels");
+        profile.Source = Path.GetFileName(path);
+        return profile;
+    }
+
+    /// <summary>
+    /// Lift one top-level key back out as a standalone YAML document, so it can be re-parsed
+    /// under different rules than the rest of the file. Returns null when the key is absent.
+    /// </summary>
+    internal static string? ExtractSection(string yaml, string key)
+    {
+        var stream = new YamlStream();
+        stream.Load(new StringReader(yaml));
+        if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root)
+            return null;
+        foreach (var entry in root.Children)
+        {
+            if (entry.Key is not YamlScalarNode k || k.Value != key) continue;
+            var doc = new YamlDocument(new YamlMappingNode(new YamlScalarNode(key), entry.Value));
+            using var writer = new StringWriter();
+            new YamlStream(doc).Save(writer, assignAnchors: false);
+            return writer.ToString();
+        }
+        return null;
+    }
 
     public static BuildProfile ColoradoDefault() => new()
     {

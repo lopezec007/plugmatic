@@ -28,47 +28,93 @@ public static class ChannelsCommand
         return File.Exists(PlugmaticPaths.UserChannelsFile) ? [PlugmaticPaths.UserChannelsFile] : [];
     }
 
-    /// <summary>Load and phase-1 validate, turning failures into a readable CLI error.</summary>
-    public static UserChannelSet Load(IReadOnlyList<string> files)
+    /// <summary>Every registered model, for validating a `radios:` list.</summary>
+    public static string[] KnownRadios => [.. RadioRegistry.All.Select(r => r.Model)];
+
+    /// <summary>
+    /// Everything the operator's channels can come from: the profile's own `channels:`
+    /// section first, then any files given on the command line. The profile is the natural
+    /// home — one file holding the whole build — and the flag stays for a list kept separately.
+    /// </summary>
+    public static UserChannelSet LoadAll(BuildProfile? profile, IReadOnlyList<string> files)
     {
-        if (files.Count == 0) return UserChannelSet.Empty;
-        try
+        var set = TryLoadAll(profile, files, out var errors);
+        if (errors.Count > 0)
+            throw new CliError(
+                $"{errors.Count} problem(s) in your channel definitions:\n  "
+                + string.Join("\n  ", errors), 1);
+        return set;
+    }
+
+    /// <summary>Non-throwing form, so `check` can report every problem in one pass.</summary>
+    public static UserChannelSet TryLoadAll(
+        BuildProfile? profile, IReadOnlyList<string> files, out List<string> errors)
+    {
+        var channels = new List<ResolvedUserChannel>();
+        var warnings = new List<string>();
+        errors = [];
+
+        if (profile?.ChannelsYaml is { } yaml)
         {
-            return UserChannelSet.Load(files, [.. RadioRegistry.All.Select(r => r.Model)]);
+            var fromProfile = UserChannelSet.TryLoad(yaml, KnownRadios, profile.Source, out var e);
+            channels.AddRange(fromProfile.Channels);
+            warnings.AddRange(fromProfile.Warnings);
+            errors.AddRange(e);
         }
-        catch (UserChannelException e)
+        if (files.Count > 0)
         {
-            throw new CliError(e.Message + "\n  " + string.Join("\n  ", e.Errors), 1);
+            var fromFiles = UserChannelSet.TryLoad(files, KnownRadios, out var e);
+            channels.AddRange(fromFiles.Channels);
+            warnings.AddRange(fromFiles.Warnings);
+            errors.AddRange(e);
         }
+
+        // Duplicate names are checked across every source together: the profile and a
+        // --channels file both defining "Work 1" produce one radio channel, and which one
+        // wins would be arbitrary.
+        foreach (var group in channels.GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+                                      .Where(g => g.Count() > 1))
+            errors.Add($"duplicate channel name '{group.Key}' at " +
+                       string.Join(" and ", group.Select(c => c.Where)));
+
+        return new UserChannelSet(channels, [.. warnings.Distinct(StringComparer.Ordinal)]);
     }
 
     private static Command Check()
     {
         var fileOpt = new Option<string[]>("--file", "-f")
-        { Description = "Channel file(s) to check (default: ~/Plugmatic/config/channels.yaml)", AllowMultipleArgumentsPerToken = true };
+        { Description = "Extra channel file(s) (default: ~/Plugmatic/config/channels.yaml)", AllowMultipleArgumentsPerToken = true };
         var radioOpt = new Option<string?>("--radio")
-        { Description = "Check against one radio only (default: every radio the file targets)" };
+        { Description = "Check against one radio only (default: every radio the channels target)" };
+        var profileOpt = new Option<string?>("--profile")
+        { Description = "Profile whose 'channels:' section to check (default: colorado-default)" };
 
-        var cmd = new Command("check", "Validate your channel file against each radio it targets");
+        var cmd = new Command("check", "Validate your channels against each radio they target");
         cmd.Options.Add(fileOpt);
         cmd.Options.Add(radioOpt);
+        cmd.Options.Add(profileOpt);
         cmd.SetAction(pr =>
         {
           try
           {
             var files = ResolveFiles(pr.GetValue(fileOpt));
-            if (files.Count == 0)
+            var profile = BuildCommand.LoadProfile(pr.GetValue(profileOpt));
+            if (files.Count == 0 && profile.ChannelsYaml is null)
                 throw new CliError(
-                    $"No channel file. Pass --file <path>, or create {PlugmaticPaths.UserChannelsFile} " +
+                    "No channels to check. Add a 'channels:' section to your profile, pass " +
+                    $"--file <path>, or create {PlugmaticPaths.UserChannelsFile} " +
                     "(start from: plugmatic channels example).", 1);
 
             // Phase 1 does not stop the run: the channels that parsed are still checked
-            // against each radio, so one pass reports everything wrong with the file.
-            var set = UserChannelSet.TryLoad(
-                files, [.. RadioRegistry.All.Select(r => r.Model)], out var fileErrors);
+            // against each radio, so one pass reports everything wrong.
+            var set = TryLoadAll(profile, files, out var fileErrors);
             foreach (var e in fileErrors) Console.WriteLine($"  {e}");
-            Console.WriteLine($"{set.Count} channel(s) read from {string.Join(", ", files)}" +
+            var sources = new List<string>();
+            if (profile.ChannelsYaml is not null) sources.Add($"profile '{profile.Name}'");
+            sources.AddRange(files);
+            Console.WriteLine($"{set.Count} channel(s) read from {string.Join(", ", sources)}" +
                               (fileErrors.Count > 0 ? $", {fileErrors.Count} rejected." : "."));
+            foreach (var w in set.Warnings) Console.WriteLine($"  warning: {w}");
 
             // Phase 2 against every radio the file actually targets. A file saying `all` is
             // checked against all of them, which is the only way "fits on the UV-5R" gets asked.
@@ -81,24 +127,24 @@ public static class ChannelsCommand
             int failed = fileErrors.Count > 0 ? 1 : 0;
             foreach (var model in models)
             {
-                var def = Common.Resolve(model);
-                var mine = set.For(model);
-                var errors = set.Validate(def.Codec.Capabilities);
-                if (errors.Count == 0)
-                {
-                    Console.WriteLine($"  {model,-8} {mine.Count} channel(s): ok");
-                    continue;
-                }
-                failed++;
-                Console.WriteLine($"  {model,-8} {mine.Count} channel(s): {errors.Count} problem(s)");
-                foreach (var e in errors) Console.WriteLine($"      {e}");
+                var caps = Common.Resolve(model).Codec.Capabilities;
+                var check = set.Validate(caps);
+                int builds = set.Buildable(caps).Count;
+                string summary = $"{builds} of {set.For(model).Count} channel(s)";
+                Console.WriteLine($"  {model,-8} {summary}: " +
+                                  (check.Ok ? check.Warnings.Count == 0 ? "ok"
+                                            : $"ok, {check.Warnings.Count} skipped"
+                                            : $"{check.Errors.Count} problem(s)"));
+                foreach (var e in check.Errors) Console.WriteLine($"      error:   {e}");
+                foreach (var w in check.Warnings) Console.WriteLine($"      warning: {w}");
+                if (!check.Ok) failed++;
             }
             if (failed > 0 || fileErrors.Count > 0)
             {
                 Console.Error.WriteLine("\nThis file is not ready to build with.");
                 return 1;
             }
-            Console.WriteLine("\nAll good — these channels can be programmed on every radio they target.");
+            Console.WriteLine("\nAll good — nothing here stops a build.");
             return 0;
           }
           catch (CliError e)
@@ -135,11 +181,14 @@ public static class ChannelsCommand
     public const string ExampleText = """
         # plugmatic — your own channels.
         #
-        # These are merged into every build alongside the generated repeater, GMRS and NOAA
-        # channels. Yours take the low memory slots and win any name collision.
+        # These are merged into every build alongside the generated repeater, calling, GMRS
+        # and NOAA channels. Yours take the low memory slots and win any collision.
         #
-        # Check this file at any time, without hardware:
-        #     plugmatic channels check --file channels.yaml
+        # This same list can live as a `channels:` section in your profile, which keeps the
+        # whole build in one file. Both are read; this one is for a list kept separately.
+        #
+        # Check at any time, without hardware or network:
+        #     plugmatic channels check
         #
         # Required: name, rx, radios (and zone, on radios that have zones).
         channels:
@@ -161,6 +210,7 @@ public static class ChannelsCommand
               rx: { type: ctcss, tone: 103.5 }
             power: high
             bandwidth: wide          # wide (25 kHz, default) | narrow (12.5 kHz)
+            modulation: fm           # fm (default) | am | usb | lsb | cw
             admit: channel-free      # always (default) | channel-free | tone
             radios: [all]
             zone: Personal
@@ -197,8 +247,25 @@ public static class ChannelsCommand
             radios: [all]
             zone: Personal
 
+          # --- a radio plugmatic cannot program yet ------------------------------------
+          # Naming an unsupported model is a warning, not an error: the channel waits in the
+          # file until that radio is supported, and every other radio still builds.
+          - name: WWV 10 MHz
+            shortName: WWV 10
+            rx: 10
+            modulation: am
+            txEnabled: false
+            radios: [thd75a]
+            zone: NIST
+
+        # `radios: [all]` means "every radio that can". A radio that cannot reach the
+        # frequency, or has no such modulation, is skipped with a warning. Naming a radio
+        # outright means you meant it, so one that cannot carry the channel is an error.
+        #
         # Fields not shown: `squelch` (0-15, default 3), `dmr.rxGroupList` (defaults to the
         # generated "RX All"), `dmr.talkgroup.type` (group | private — Parrot-style test
         # talkgroups are private), and `tone.*.polarity` (normal | inverted, DCS only).
+        # Power steps: extralow | low | medium | high | turbo — a radio without the one you
+        # ask for uses its nearest, and says so.
         """;
 }

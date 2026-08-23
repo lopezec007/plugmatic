@@ -38,21 +38,29 @@ public static class BuildCommand
             cmd.Options.Add(o);
         cmd.SetAction(async (pr, ct) =>
         {
+          // Everything from here on reports a CliError as a message, not a stack trace —
+          // including the setup before a run directory exists, which is where a bad profile
+          // or a bad channel definition is found.
+          try
+          {
             var def = Common.Resolve(pr.GetValue(radio));
             var profile = LoadProfile(pr.GetValue(profileOpt));
 
             // Load and check the operator's own channels before anything slow happens: a typo
             // in the file should not cost a provider fetch to discover.
-            var channelFiles = pr.GetValue(noUserChannels)
-                ? []
-                : ChannelsCommand.ResolveFiles(pr.GetValue(channelsOpt));
-            var userChannels = ChannelsCommand.Load(channelFiles);
-            var userErrors = userChannels.Validate(def.Codec.Capabilities);
-            if (userErrors.Count > 0)
+            bool skipUserChannels = pr.GetValue(noUserChannels);
+            var channelFiles = skipUserChannels ? [] : ChannelsCommand.ResolveFiles(pr.GetValue(channelsOpt));
+            var userChannels = skipUserChannels
+                ? Plugmatic.Core.Build.UserChannelSet.Empty
+                : ChannelsCommand.LoadAll(profile, channelFiles);
+            var userCheck = userChannels.Validate(def.Codec.Capabilities);
+            if (!userCheck.Ok)
                 throw new CliError(
-                    $"{userErrors.Count} problem(s) with your channels on {def.Model}:\n  "
-                    + string.Join("\n  ", userErrors)
-                    + "\n\nCheck the whole file with: plugmatic channels check", 1);
+                    $"{userCheck.Errors.Count} problem(s) with your channels on {def.Model}:\n  "
+                    + string.Join("\n  ", userCheck.Errors)
+                    + "\n\nCheck them all with: plugmatic channels check", 1);
+            foreach (var w in userChannels.Warnings.Concat(userCheck.Warnings))
+                Console.WriteLine($"warning: {w}");
             if (pr.GetValue(noNoaa)) profile.Noaa = false;
             var radiusText = pr.GetValue(radius) ?? $"{profile.RadiusMi}mi";
 
@@ -101,7 +109,8 @@ public static class BuildCommand
                 {
                     ["files"] = new System.Text.Json.Nodes.JsonArray(
                         [.. channelFiles.Select(f => System.Text.Json.Nodes.JsonValue.Create(f))]),
-                    ["count"] = userChannels.For(def.Model).Count,
+                    ["fromProfile"] = profile.ChannelsYaml is not null,
+                    ["count"] = userChannels.Buildable(def.Codec.Capabilities).Count,
                 };
 
                 var p = result.Codeplug;
@@ -124,20 +133,43 @@ public static class BuildCommand
             {
                 runs.Finalize(run, outcome);
             }
+          }
+          catch (CliError e)
+          {
+            Console.Error.WriteLine(e.Message);
+            return e.ExitCode;
+          }
         });
         return cmd;
     }
 
+    public const string DefaultProfileName = "colorado-default";
+
     public static BuildProfile LoadProfile(string? nameOrPath)
     {
-        if (nameOrPath is null) return BuildProfile.ColoradoDefault();
-        if (File.Exists(nameOrPath)) return BuildProfile.Load(nameOrPath);
+        // A malformed profile is the operator's file, not a crash: report it the way every
+        // other bad input is reported rather than as an unhandled exception.
+        static BuildProfile Read(string path)
+        {
+            try { return BuildProfile.Load(path); }
+            catch (Exception e) when (e is FormatException or YamlDotNet.Core.YamlException)
+            {
+                throw new CliError($"Could not read profile {path}: {e.Message}", 1);
+            }
+        }
+
+        // No --profile means the default profile, and the *file* is the default profile when
+        // one exists: it is where the operator's channels and settings live, and requiring
+        // --profile to pick up your own config would defeat keeping it in one place. The
+        // built-in below is the fallback for an installation with no profile file at all.
+        string name = nameOrPath ?? DefaultProfileName;
+        if (nameOrPath is not null && File.Exists(nameOrPath)) return Read(nameOrPath);
         foreach (var dir in new[] { PlugmaticPaths.ProfilesDir, Path.Combine(AppContext.BaseDirectory, "profiles"), "profiles" })
         {
-            var candidate = Path.Combine(dir, nameOrPath + ".yaml");
-            if (File.Exists(candidate)) return BuildProfile.Load(candidate);
+            var candidate = Path.Combine(dir, name + ".yaml");
+            if (File.Exists(candidate)) return Read(candidate);
         }
-        if (nameOrPath is "colorado-default") return BuildProfile.ColoradoDefault();
-        throw new CliError($"Profile '{nameOrPath}' not found (looked in {PlugmaticPaths.ProfilesDir}).", 1);
+        if (name is DefaultProfileName) return BuildProfile.ColoradoDefault();
+        throw new CliError($"Profile '{name}' not found (looked in {PlugmaticPaths.ProfilesDir}).", 1);
     }
 }

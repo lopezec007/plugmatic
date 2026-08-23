@@ -36,6 +36,25 @@ public sealed class Dm32uvCodec : IRadioCodec
         ],
     };
 
+    /// <summary>
+    /// This radio's power field: 0 Low, 1 Medium, 2 High. There is no Turbo and no extra-low
+    /// step, so both clamp inward. Written out rather than cast from the enum, whose ordinal
+    /// is a low-to-high ordering and not a wire value.
+    /// </summary>
+    private static int PowerWire(PowerLevel level) => level switch
+    {
+        PowerLevel.ExtraLow or PowerLevel.Low => 0,
+        PowerLevel.Medium => 1,
+        _ => 2,                            // High, and Turbo clamped down to it
+    };
+
+    private static PowerLevel PowerFromWire(int raw) => raw switch
+    {
+        0 => PowerLevel.Low,
+        1 => PowerLevel.Medium,
+        _ => PowerLevel.High,
+    };
+
     /// <summary>Volatile virtual ranges masked by Compare(); populated at ladder step 2. [format §14]</summary>
     public static readonly List<(uint Start, uint End)> VolatileRanges = [];
 
@@ -229,7 +248,7 @@ public sealed class Dm32uvCodec : IRadioCodec
         // 0 Hz is the IR sentinel for "no TX frequency" (wire: 0xFFFFFFFF). [format §4]
         ch.TxFrequency = txWord == Bcd.NoTxFrequency ? new Frequency(0) : Bcd.DecodeFrequency(txWord);
         ch.TxPermit = GetBit(rec, 0x18, 3) ? TxPermit.Inhibited : TxPermit.Allowed;
-        ch.Power = (PowerLevel)Math.Min(GetBits(rec, 0x18, 1, 2), 2);
+        ch.Power = PowerFromWire(GetBits(rec, 0x18, 1, 2));
         ch.SquelchLevel = GetBits(rec, 0x1C, 4, 4);
         // Scan list: 1-based LITERAL index in bits 0-5; 0 = none, bit 7 is bandwidth.
         // [format §4, hw-verified: radio wrote 0x89 = wide|list 9]
@@ -499,7 +518,7 @@ public sealed class Dm32uvCodec : IRadioCodec
         bool digital = ch is DigitalChannel;
         SetBits(rec, 0x18, 4, 4, digital ? 1 : 0);                           // type [format §4]
         SetBit(rec, 0x18, 3, ch.TxPermit == TxPermit.Inhibited);             // RX-only — the D-mapping
-        SetBits(rec, 0x18, 1, 2, Math.Min((int)ch.Power, 2));   // no Turbo step on this radio
+        SetBits(rec, 0x18, 1, 2, PowerWire(ch.Power));
         SetBits(rec, 0x1C, 4, 4, Math.Clamp(ch.SquelchLevel, 0, 15));
 
         int sli = 0;

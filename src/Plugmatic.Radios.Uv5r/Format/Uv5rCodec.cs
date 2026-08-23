@@ -166,7 +166,9 @@ public sealed class Uv5rCodec : IRadioCodec
         else EncodeBcdFrequency(rec[4..], ch.TxFrequency);
         BinaryPrimitives.WriteUInt16LittleEndian(rec[0x08..], ToneCodec.Encode(ch.RxTone));
         BinaryPrimitives.WriteUInt16LittleEndian(rec[0x0A..], ToneCodec.Encode(ch.TxTone));
-        rec[0x0E] = (byte)(ch.Power == PowerLevel.Low ? 0x01 : 0x00);
+        // <= Low, not == Low: this radio has two steps, and anything at or below Low belongs
+        // on the low one. An equality test would put a future ExtraLow channel on high power.
+        rec[0x0E] = (byte)(ch.Power <= PowerLevel.Low ? 0x01 : 0x00);
         rec[0x0F] = (byte)(0x04 | (ch.WideBandwidth ? 0x40 : 0x00));   // bit 2 set on every channel
     }
 
