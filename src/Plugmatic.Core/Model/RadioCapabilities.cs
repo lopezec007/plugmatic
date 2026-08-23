@@ -52,15 +52,35 @@ public sealed record RadioCapabilities(
     public bool SupportsDigital { get; init; } = true;
 
     /// <summary>
-    /// The transmit power steps this radio actually has, with their nominal output. Wattages
-    /// are approximate manufacturer figures and are used only to choose *between* a radio's
-    /// own steps — never as a claim about what it actually radiates.
+    /// The transmit power steps this radio actually has, with their nominal output.
+    ///
+    /// **Required, and deliberately without a default.** There used to be one — a four-step
+    /// 1/2.5/5/7 W table — and it was a trap of exactly the kind this project keeps finding:
+    /// a plausible set of numbers, written in the same voice as a measured one, that any new
+    /// radio would inherit in silence. A two-step radio would have claimed four steps and
+    /// invented wattages for all of them, and nothing in the suite could have noticed, because
+    /// encode and decode would have agreed with each other the whole way. The HA1G has two
+    /// steps; the DM-32UV has three; the AnyTone has four. There is no sensible default.
+    ///
+    /// Both the **step list** and the **wattages** have to be established per radio and
+    /// recorded with their source in that radio's format doc. The step list is checkable on the
+    /// radio's own display and should be anchored like any other lookup. The wattages are
+    /// approximate manufacturer figures, used only to choose *between* a radio's own steps —
+    /// never as a claim about what it actually radiates — but a wrong one still picks the wrong
+    /// step, which is how a 0.5 W GMRS interstitial ends up transmitting at 5 W.
     /// </summary>
-    public IReadOnlyList<TxPowerStep> PowerSteps { get; init; } =
-    [
-        new(PowerLevel.Low, 1m), new(PowerLevel.Medium, 2.5m),
-        new(PowerLevel.High, 5m), new(PowerLevel.Turbo, 7m),
-    ];
+    public required IReadOnlyList<TxPowerStep> PowerSteps { get; init; }
+
+    /// <summary>
+    /// Display width for **group-list and scan-list** names, which is not always the channel
+    /// name width. Required, and for the same reason `PowerSteps` is: this was a hardcoded
+    /// `11` in the validator, applied to every radio regardless of format. It came from the
+    /// first radio supported and then rejected the AnyTone's own factory group list,
+    /// `Group List 1`, whose name field that radio's format doc documents as 16 characters.
+    /// A per-radio limit written as a constant is a per-radio limit that is wrong for every
+    /// radio but one.
+    /// </summary>
+    public required int MaxListNameLength { get; init; }
 
     public IReadOnlyList<PowerLevel> PowerLevels => [.. PowerSteps.Select(s => s.Level)];
 

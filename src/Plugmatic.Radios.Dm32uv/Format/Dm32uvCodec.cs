@@ -48,6 +48,9 @@ public sealed class Dm32uvCodec : IRadioCodec
             new BandRange(Frequency.FromMHz(400), Frequency.FromMHz(480)),   // UHF
         ])
     {
+        // 11 preserved from the validator's old hardcoded value, which originated here. The
+        // field width is not documented in dm32uv-format.md, so widening it would be a guess.
+        MaxListNameLength = 11,
         // Nominal DM-32UV steps; used only to choose between them.
         PowerSteps =
         [

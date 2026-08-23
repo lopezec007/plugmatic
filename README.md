@@ -6,8 +6,17 @@ channels, analog ham, GMRS (receive-only until you accept the license terms), NO
 weather — and writes it to the radio over the programming cable. The radio's existing
 codeplug is **always read and archived before any write**; there is no flag to skip it.
 
-Supported radio: **Baofeng DM-32UV**, via a natively implemented codeplug codec and
-serial protocol (no factory CPS, no external tools). License: 0BSD.
+Supported radios, each via a natively implemented codeplug codec and serial protocol (no
+factory CPS, no external tools). License: 0BSD.
+
+| `--radio` | Radio | Read | Write |
+|---|---|---|---|
+| `dm32uv` | Baofeng DM-32UV | yes | yes |
+| `d878uv` | AnyTone AT-D878UV | yes | yes |
+| `uv5r` | Baofeng UV-5RA | yes | yes |
+| `ha1g` | Retevis Ailunce HA1G | yes | yes |
+
+Note the HA1G's amateur transmit unlock, below — it is not part of the codeplug.
 
 ## Install
 
@@ -72,6 +81,23 @@ baud and control-line combinations with the *correct* handshake among them the w
 The radio answered on the first attempt once the volume was turned up.
 
 If a UV-5R stays silent, check the volume before you check anything else.
+
+## Ailunce HA1G: amateur transmit is a boot key sequence
+
+The HA1G ships transmitting on GMRS only. Amateur transmit is enabled on the radio itself —
+hold **PTT and 8** with it powered off, then power on — and **that state is not stored in the
+codeplug**, so plugmatic can neither set it nor restore it.
+
+A normal `plugmatic write --plug` preserves it: every write builds on a backup read seconds
+earlier, and the radio's settings are carried through untouched. The case that catches people
+is a **restore**:
+
+```sh
+plugmatic write --radio ha1g --image <old>.bin     # also restores that image's lock state
+```
+
+If amateur transmit stops working after a restore, re-apply the key sequence. GMRS is
+unaffected either way. plugmatic prints a reminder after every write to this radio.
 
 ## Linux serial permissions
 
@@ -156,9 +182,11 @@ an FCC GMRS license; enable TX only after reading and accepting the acknowledgme
 plugmatic config gmrs-tx enable      # prints the statement; type "I ACCEPT"
 ```
 
-Power/bandwidth per FCC Part 95E class is enforced automatically (5 W class on the
-462 interstitials, narrowband RX-only on the 467 interstitials — those never transmit
-regardless of acknowledgment). NOAA weather channels are always receive-only.
+Power and bandwidth per FCC Part 95E class are enforced automatically: the 462 interstitials
+are a 5 W class, and the **467 interstitials transmit at whichever of the radio's steps is
+closest to their 0.5 W rating** — they are not receive-only. **NOAA weather channels are
+always receive-only** (I4); that one is unconditional and is not part of the GMRS
+acknowledgment.
 
 ## Safety model
 

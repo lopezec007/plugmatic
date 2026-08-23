@@ -37,6 +37,30 @@ actually needs — it depends on whether the encoding is a table lookup or a com
   captured traffic or as a numbered ladder step. [spec §3.3]
 - **Each gate is evidence, not vibes.** Do not advance because something "should" work.
 
+## Transmit power is per-radio, and so are the watts
+
+Two facts have to be established for every radio and neither has a default:
+
+1. **Which steps the radio actually has.** Two, three, four — they differ. The HA1G has Low
+   and High. The DM-32UV has Low, Medium and High. The AnyTone adds Turbo. Asking for a step
+   a radio lacks is fine and is clamped, but *claiming* one it lacks is a lie the suite cannot
+   detect.
+2. **The nominal wattage of each step.** These are approximate manufacturer figures and are
+   never a claim about what the radio radiates. They exist because `PowerNearestWatts` picks a
+   step by them: the GMRS 467 interstitials are rated 0.5 W, and getting the figures wrong is
+   how one of those ends up on a 5 W step.
+
+`RadioCapabilities.PowerSteps` is `required` for this reason. It used to carry a default
+four-step 1/2.5/5/7 W table, which any new radio would have inherited in silence — a plausible
+set of numbers written in the same voice as a measured one. Never restore it.
+
+Where the facts come from, in order of preference: the radio's own display (the step list is
+right there in the channel or menu, and it is a `HardwareAnchor` like any other lookup); the
+vendor's published specification; a review that measured it. Record the source in the format
+doc. Where the codec's power field is a single bit, that is two steps and no amount of vendor
+marketing makes it three — the format constrains the answer and should be cross-checked
+against it.
+
 ## Gates
 
 Each gate produces evidence and unlocks the next. `<m>` is the model name.
@@ -44,14 +68,14 @@ Each gate produces evidence and unlocks the next. `<m>` is the model name.
 | # | Gate | Evidence |
 |---|---|---|
 | 0 | Intake | Model string, USB VID:PID, baud, DTR/RTS, and *where the protocol facts come from*. No code. |
-| 1 | Registered, build-only | Project scaffolded, capabilities declared, `SupportsWrite => false`. `dotnet test --filter Conformance` green; `plugmatic build --radio <m> --location 80525` produces a validated plug with no radio attached. |
+| 1 | Registered, build-only | Project scaffolded, capabilities declared — **including the transmit power steps and each one's nominal wattage** (§ below; there is no default and there must not be one), `SupportsWrite => false`. `dotnet test --filter Conformance` green; `plugmatic build --radio <m> --location 80525` produces a validated plug with no radio attached. |
 | 2 | Identify | `plugmatic dev identify --radio <m>` returns and archives a model string. [ladder 1] |
 | 3 | Read ×3 | `plugmatic dev dump --radio <m>` three times, byte-identical. First run tagged `factory-golden`. Volatile regions recorded in the format doc. [ladder 2] |
 | 4 | Decode | `plugmatic dev decode <image.bin> --radio <m>` gives a sane IR. Cross-check against the vendor CPS's own file for the same radio state. [ladder 3] |
 | 5 | Encode | Conformance passes with a real image present: modelled fields preserved, encoding idempotent, memory positions kept. |
 | 6 | No-op write | `plugmatic dev writeback <read-run-dir>` — write back the exact image just read. Radio behaves identically. Validates framing, checksums and teardown at zero semantic risk. [ladder 4] |
-| 7 | **Anchors** | **Ask the operator to read tones off the radio's display.** Record as `HardwareAnchor`. This is where the two historical bugs would have been caught. |
-| 8 | Single channel | Encode one channel, write, confirm on the radio's screen, read back. [ladder 5] Then write `profiles/new-radio-tests.yaml`, which carries every characteristic worth anchoring on purpose rather than hoping the local repeaters supply it. |
+| 7 | **Anchors** | **Ask the operator to read values off the radio's display** — tones, and the **power step list**. Record as `HardwareAnchor`. This is where the historical bugs would have been caught. |
+| 8 | Single channel | Encode one channel, write, confirm on the radio's screen, read back. [ladder 5] Then write `profiles/new-radio-tests.yaml`, which carries every characteristic worth anchoring on purpose rather than hoping the local repeaters supply it. Use `plugmatic dev writeplug`, which is not gated on `SupportsWrite`. |
 | 9 | Full plug | `SupportsWrite => true`. Full generated plug written and read back. [ladder 6] |
 | 10 | Documented | `docs/formats/<m>-protocol.md`, `<m>-format.md`, and a `docs/deviations.md` entry per surprise. |
 

@@ -23,6 +23,7 @@ public static class DevCommands
         dev.Subcommands.Add(BuildDiffBin());
         dev.Subcommands.Add(BuildReplay());
         dev.Subcommands.Add(BuildWriteback());
+        dev.Subcommands.Add(BuildWritePlug());
         return dev;
     }
 
@@ -49,7 +50,7 @@ public static class DevCommands
                 var text =
                     $"model: {id.Model}\nfirmware: {id.FirmwareVersion}\nbuildDate: {id.BuildDate}\n" +
                     $"codeplugMemory: 0x{id.CodeplugMemoryStart:X6}-0x{id.CodeplugMemoryEnd:X6}\n" +
-                    $"rawPSEARCHResponse: {id.RawIdentifyHex}\n";
+                    $"rawIdentifyResponse: {id.RawIdentifyHex}\n";
                 Console.Write(text);
                 run.WriteArtifact("identify.txt", text);
                 run.Extra["radio"] = new System.Text.Json.Nodes.JsonObject
@@ -597,6 +598,40 @@ public static class DevCommands
     }
 
     // ---------------------------------------------------------------- writeback
+
+    /// <summary>
+    /// Ladder step 5: write a generated plug to a radio whose `SupportsWrite` is still false.
+    ///
+    /// The ladder needs this. `SupportsWrite` flips at step 6, after a full generated plug has
+    /// been written and checked on the radio's screen — which cannot happen if the only command
+    /// that writes a plug is the one gated on the flag. `plugmatic write` stays shut; this is
+    /// the bring-up path, and it says so every time it runs. [add-radio gates 8-9, spec §3.5]
+    /// </summary>
+    private static Command BuildWritePlug()
+    {
+        var plug = new Argument<string>("plug") { Description = "generated.yaml, or a run dir containing one" };
+        var port = PortOption();
+        var yes = new Option<bool>("--yes", "-y");
+        var radioOpt = Common.RadioOption();
+        var cmd = new Command("writeplug",
+            "Ladder step 5: write a generated plug before SupportsWrite is on (bring-up only)");
+        cmd.Arguments.Add(plug); cmd.Options.Add(port); cmd.Options.Add(yes); cmd.Options.Add(radioOpt);
+        cmd.SetAction(async (pr, ct) =>
+        {
+            var radio = Common.Resolve(pr.GetValue(radioOpt));
+            if (radio.SupportsWrite)
+                Console.WriteLine($"note: {radio.Model} already supports writing; " +
+                                  "`plugmatic write --plug` is the supported command.");
+            else
+                Console.WriteLine(
+                    $"Bring-up write to {radio.DisplayName}, whose codec is not yet cleared for " +
+                    "general use.\nThe full write flow still applies: a fresh pre-write backup is " +
+                    "taken first, and the result is read back and verified.");
+            var source = WriteCommand.LoadSource(radio, pr.GetValue(plug), null);
+            return await WriteFlow.RunAsync(radio, new RunManager(), pr.GetValue(port), source, pr.GetValue(yes), ct);
+        });
+        return cmd;
+    }
 
     private static Command BuildWriteback()
     {

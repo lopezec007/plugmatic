@@ -64,6 +64,8 @@ public sealed class Uv5rCodec : IRadioCodec
             new BandRange(Frequency.FromMHz(400m), Frequency.FromMHz(520m)),
         ])
     {
+        // This radio has no group or scan lists; matches its channel name width.
+        MaxListNameLength = 7,
         SupportsDigital = false,
         // Two steps, not four. Nominal figures for the UV-5RA. [format §2.2]
         PowerSteps = [new(PowerLevel.Low, 1m), new(PowerLevel.High, 4m)],

@@ -28,6 +28,15 @@ public interface IRadioDefinition
     bool SupportsWrite { get; }
 
     /// <summary>
+    /// Why writing is blocked, in this radio's own terms, shown when someone tries. Radios
+    /// are blocked for different reasons — the AnyTone's addressing damaged a bank, the HA1G's
+    /// write opcode is simply unknown — and telling an operator the wrong story sends them to
+    /// read the wrong document. Required in practice whenever <see cref="SupportsWrite"/> is
+    /// false; a conformance check enforces it.
+    /// </summary>
+    string? WriteBlockedReason => null;
+
+    /// <summary>
     /// True when reads and writes cannot share one programming session, so the write flow
     /// must read, write and verify in three separate sessions. The AnyTone discards every
     /// staged write the moment it sees a read. [d878uv-protocol.md §5.1]
@@ -39,6 +48,23 @@ public interface IRadioDefinition
     /// the UV-5R family is 9600. [each radio's protocol doc §1]
     /// </summary>
     int BaudRate => 115200;
+
+    /// <summary>
+    /// Something the operator needs to know *after* a successful write to this radio, printed
+    /// once. For state the radio keeps outside its codeplug, which plugmatic can carry forward
+    /// but cannot restore: the HA1G's amateur transmit unlock is a boot key sequence, and
+    /// restoring an old image restores that image's lock state along with everything else.
+    /// Null on radios with nothing to say. [ha1g-format.md §5.1]
+    /// </summary>
+    string? PostWriteNote => null;
+
+    /// <summary>
+    /// Control-line state to set when the port is opened. The DM-32UV and the AnyTone want
+    /// DTR asserted and RTS low; the HA1G wants **both** asserted and answers nothing
+    /// otherwise. [each radio's protocol doc §1]
+    /// </summary>
+    bool DtrOnOpen => true;
+    bool RtsOnOpen => false;
 
     /// <summary>
     /// True when the radio drops and re-creates its own USB device at the end of every

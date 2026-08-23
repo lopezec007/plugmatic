@@ -41,7 +41,12 @@ public sealed class RadioSession : IAsyncDisposable
         session._log = log;
         try
         {
-            await link.OpenAsync(new SerialSettings(port, radio.BaudRate), ct);
+            await link.OpenAsync(
+                new SerialSettings(port, radio.BaudRate)
+                {
+                    DtrEnable = radio.DtrOnOpen,
+                    RtsEnable = radio.RtsOnOpen,
+                }, ct);
         }
         catch (Exception e)
         {

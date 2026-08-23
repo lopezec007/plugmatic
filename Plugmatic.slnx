@@ -6,6 +6,7 @@
     <Project Path="src/Plugmatic.Providers/Plugmatic.Providers.csproj" />
     <Project Path="src/Plugmatic.Radios.D878uv/Plugmatic.Radios.D878uv.csproj" />
     <Project Path="src/Plugmatic.Radios.Dm32uv/Plugmatic.Radios.Dm32uv.csproj" />
+    <Project Path="src/Plugmatic.Radios.Ha1g/Plugmatic.Radios.Ha1g.csproj" />
     <Project Path="src/Plugmatic.Radios.Uv5r/Plugmatic.Radios.Uv5r.csproj" />
     <Project Path="src/Plugmatic.Radios/Plugmatic.Radios.csproj" />
   </Folder>

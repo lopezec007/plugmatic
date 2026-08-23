@@ -14,6 +14,18 @@
 # its own name, so verifying is "does the screen agree with the label?" rather than
 # cross-referencing a document while holding the radio.
 #
+# ONE EXCEPTION, and it is deliberate: the PWR channels name the step *requested*, not the
+# step the screen will show. Radios have different numbers of power steps — two, three or
+# four — and a request for one a radio lacks is clamped to its nearest. So `PWR ExtraLow`
+# reads as "Low" on a two-step radio, and that is the correct answer, not a failure. The
+# build prints exactly which channels were clamped and to what:
+#
+#     warning: ... ('PWR ExtraLow'): ha1g has no 'extralow' power step; using 'low'
+#
+# Read those warnings first, then check the screen against them. Both halves matter: that
+# each step the radio *does* have displays as itself, and that the ones it lacks clamp
+# rather than landing somewhere arbitrary.
+#
 # The repeater generators are all off on purpose. The fixture is 29 channels in six small
 # zones, so nothing has to be hunted for — the failure this profile exists to prevent is a
 # diagnostic channel sitting 64th of 87 in a zone.
@@ -24,9 +36,16 @@
 #
 # Expected skips, which are themselves informative — the warnings document what a radio
 # cannot represent:
-#   uv5r    no DMR, no inverted DCS, two power steps only (extralow/low → Low, rest → High)
-#   dm32uv  no Turbo (nearest step used)
+#   uv5r    no DMR, no inverted DCS; two power steps
+#   dm32uv  no Turbo
+#   ha1g    no DMR; two power steps
 #   any     a band the radio does not cover
+#
+# Clamping is *downward*: NearestPower takes the highest step not above the one asked for,
+# and only falls back to the lowest when there is nothing at or below it. So on a two-step
+# Low/High radio, Medium reads as **Low**, not High — asking for more power than a step
+# offers must never round up. That is why the build prints the mapping instead of this file
+# trying to tabulate it per radio.
 
 name: new-radio-tests
 radiusMi: 1                  # nothing is generated from repeater data; kept small deliberately
@@ -164,6 +183,8 @@ channels:
   # codecs once wrote (int)ch.Power straight to the wire, which adding a step at either end
   # of the enum would have silently renumbered.
 
+  # These five name the step *requested*. On a radio with fewer steps the screen shows the
+  # nearest one it has — see the note at the top of this file — and the build says which.
   - name: PWR ExtraLow
     shortName: PwrXLo
     rx: 146.565

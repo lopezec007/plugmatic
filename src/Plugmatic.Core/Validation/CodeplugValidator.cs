@@ -57,8 +57,8 @@ public static class CodeplugValidator
         CheckNames("channel", plug.Channels, c => c.Name, caps.MaxNameLength);
         CheckNames("zone", plug.Zones, z => z.Name, caps.MaxNameLength);
         CheckNames("contact", plug.Contacts, c => c.Name, caps.MaxNameLength);
-        CheckNames("group list", plug.RxGroupLists, g => g.Name, 11);
-        CheckNames("scan list", plug.ScanLists, s => s.Name, 11);
+        CheckNames("group list", plug.RxGroupLists, g => g.Name, caps.MaxListNameLength);
+        CheckNames("scan list", plug.ScanLists, s => s.Name, caps.MaxListNameLength);
 
         // Frequencies in-band (TX only enforced for TX-allowed channels; RX-only channels may
         // listen out of band, e.g. NOAA at 162 MHz).

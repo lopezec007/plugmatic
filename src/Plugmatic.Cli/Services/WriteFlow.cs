@@ -102,11 +102,24 @@ public static class WriteFlow
                 Codeplug decoded;
                 try { decoded = codec.Decode(generated); }
                 catch (Exception e) { throw new CliError($"--image gate failed (I3): image does not decode: {e.Message}", 1); }
-                var reEncoded = codec.Encode(decoded, generated);
-                var cmp = codec.Compare(reEncoded, generated);
-                if (!cmp.Equal)
-                    throw new CliError("--image gate failed (I3): Encode(Decode(img)) differs from img:\n  " +
-                                       string.Join("\n  ", cmp.Differences.Take(10)), 1);
+
+                // The image is written **verbatim** (see `generated` above), so this gate is
+                // not asking "can the codec reproduce these bytes" — it is asking "does the
+                // codec understand this image", which is what I3 is for. The test is therefore
+                // semantic, matching the IR path above and the conformance suite's own
+                // definition of correct: a codec may normalise, but it may not lose anything.
+                //
+                // Byte equality was the original test and it is too strict. Every codec here
+                // normalises something — a no-tone sentinel, a repaired index, name padding —
+                // and a factory image that has never been through plugmatic will differ in
+                // exactly those places while being perfectly well understood.
+                var reDecoded = codec.Decode(codec.Encode(decoded, generated));
+                var imageGateErrors = StructuralGate(decoded, reDecoded);
+                if (imageGateErrors.Count > 0)
+                    throw new CliError(
+                        "--image gate failed (I3): the codec does not round-trip this image's " +
+                        "contents, so it cannot be trusted to describe what is about to be " +
+                        "written:\n  " + string.Join("\n  ", imageGateErrors.Take(10)), 1);
             }
             run.WriteArtifact("generated.bin", generated);
             if (source.Ir is not null) run.WriteArtifact("generated.yaml", IrYaml.Serialize(source.Ir));
@@ -150,6 +163,12 @@ public static class WriteFlow
                 ? "Post-write verification: the radio's image matches what was written."
                 : "WARNING: post-write differences:\n  " + string.Join("\n  ", post.Differences.Take(20)));
             if (!post.Equal) return 3;
+
+            if (radio.PostWriteNote is { } note)
+            {
+                Console.WriteLine();
+                Console.WriteLine(note);
+            }
 
             outcome = RunOutcome.Success;
             return 0;

@@ -6,9 +6,13 @@ obj/
 artifacts/
 TestResults/
 
-# USB captures contain the operator's callsign, DMR ID and full codeplug — keep them local.
+# Captures contain the operator's callsign, DMR ID and full codeplug — keep them local.
+# `.strace` is the Linux capture route used for the HA1G (see ha1g-protocol.md); `.img` is
+# CHIRP's container, which holds an entire codeplug.
 *.pcapng
 *.pcapng.gz
+*.strace
+*.img
 __pycache__/
 
 # Secrets: RepeaterBook user tokens and the like. Never commit, even to a private repo.

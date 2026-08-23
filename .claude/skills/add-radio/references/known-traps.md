@@ -58,6 +58,26 @@ shared the constant, so the round trip was byte-exact throughout.
 > stored and ignored the bit rather than normalising it — that one check separated "our
 > encoding is wrong" from "our write path is wrong" in a single step.
 
+### The default was a set of plausible numbers (all radios, power steps)
+`RadioCapabilities.PowerSteps` shipped with a default: four steps at 1/2.5/5/7 W. Every radio
+added so far happened to override it, so it never did any harm — and it was one forgetful
+bring-up away from doing plenty. A two-step radio that did not declare would have claimed four
+steps and invented a wattage for each, `NearestPower` would have handed back a level the radio
+does not have, and `PowerNearestWatts` would have chosen between figures nobody had checked.
+The 467 MHz GMRS interstitials are rated 0.5 W and are picked *by wattage*; a wrong figure puts
+one of them on a 5 W step.
+
+Nothing in the suite could have caught it. Encode and decode would have agreed, the round trip
+would have been byte-exact, and the conformance check on power ordering would have passed —
+because a made-up table can be perfectly well ordered.
+
+> **Generalises to:** any per-radio capability with a default. A default is a claim, and an
+> inherited claim is one nobody made. `PowerSteps` is now `required` and has no default; the
+> step list is checkable on the radio's own display, so it is anchored like a lookup table.
+> Grep for other `{ get; init; }` capability defaults before trusting one — `Modes` and
+> `RxBands` are the same shape, and are defensible only because their defaults are the
+> *narrowest* possible answer rather than a plausible-looking one.
+
 ### The enum ordinal was also a wire value (DM-32 + AnyTone, power)
 Both codecs wrote `(int)ch.Power` straight to the radio. Adding `ExtraLow` at the bottom of
 `PowerLevel` — required, because the ordinal is the low-to-high ordering `NearestPower`

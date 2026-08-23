@@ -25,12 +25,8 @@ public static class WriteCommand
             if (!def.SupportsWrite)
                 throw new CliError(
                     $"{def.DisplayName} support is read-only in this build.\n" +
-                    "The serial write protocol is hardware-verified, but the addressing is not: a " +
-                    "write erases the whole 0x40000 window around it, and rewriting that window " +
-                    "means sending addresses the vendor CPS never writes. Doing exactly that copied " +
-                    "channel bank 0 over channel bank 1 on the test radio. See " +
-                    "docs/formats/d878uv-protocol.md \u00a75.5-\u00a75.6.\n" +
-                    "Reading, decoding and backup are unaffected and complete: " +
+                    (def.WriteBlockedReason ?? "The write path has not been established for this radio.") +
+                    "\nReading, decoding and backup are unaffected and complete: " +
                     $"plugmatic read --radio {def.Model}", 1);
 
             var source = LoadSource(def, pr.GetValue(plug), pr.GetValue(image));

@@ -49,7 +49,23 @@ Pick values that fail loudly under the errors you are actually worried about.
 | BCD nibble ordering | Four **distinct, non-zero** digits. `0x0885` (0,8,8,5) survives several mis-readings; `0x1035` does not |
 | Packed-field masking | A digit near the top of its field's range |
 | Polarity / sign bits | A value that actually uses them — no repeater in range used inverted DCS, so that bit is still untested on every radio here |
+| A capability with a default | Ask the radio. The **power step list** is on the display — how many steps does the menu offer, and what are they called? A default four-step table is four claims nobody made |
 | Two fields swapped | Ask what the **other** field says. Every codeplug seen here puts the tone in TX with RX zero, so a swapped pair round-trips byte-exactly, passes the whole suite, and transmits no tone. "225.7 under TX, RX off" settles it; "225.7" alone does not |
+
+**Not every anchor is a tone.** Anything the display shows and the codec computes can be
+anchored the same way, and the ones worth doing are the facts that no test can reach:
+
+- **Power steps** — how many the radio offers and what it calls them. This is a capability
+  with no default (see SKILL.md), so it is entirely a claim until somebody reads the menu.
+  A channel asking for a step the radio lacks should show the nearest one it has, which
+  checks the clamp at the same time.
+- **Which field is transmit** — a pair of offsets rather than a table, but it fails the same
+  way and nothing else can see it. Needs a channel with *different* values in the two fields;
+  a channel with the same tone in both cannot answer it however carefully you look.
+- **Receive-only** — press PTT. Safety-critical on NOAA, which is receive-only
+  unconditionally under I4, and one button. (Not the GMRS 467 interstitials — those transmit,
+  power-capped to their 0.5 W class. Check the validator before repeating a claim like that
+  from a README.)
 
 Then check the channel actually carries what you are asking about. Asking whether a *DMR*
 channel shows a CTCSS tone wastes the operator's time and makes you look like you are not

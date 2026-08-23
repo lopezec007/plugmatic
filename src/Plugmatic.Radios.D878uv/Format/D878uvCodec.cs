@@ -72,6 +72,9 @@ public sealed class D878uvCodec : IRadioCodec
             new BandRange(Frequency.FromMHz(400), Frequency.FromMHz(480)),
         ])
     {
+        // 16, per d878uv-format.md: the group-list name field is 16 chars at 0x100. The old
+        // hardcoded 11 rejected this radio's own factory list, `Group List 1`.
+        MaxListNameLength = 16,
         // Nominal AT-D878UVII+ steps; used only to choose between them. [format §3]
         PowerSteps =
         [

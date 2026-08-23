@@ -15,6 +15,76 @@ public class RadioCapabilityConformance
 {
     public static TheoryData<string> Radios => Conformance.Radios;
 
+    /// <summary>
+    /// A radio that refuses to write has to say why *in its own terms*. The reason used to be
+    /// hardcoded into `write`, describing the AnyTone's bank-erase damage — text that went
+    /// stale the moment that radio started writing, and that the next read-only radio then
+    /// inherited wholesale. An operator sent to the wrong document loses the evening.
+    /// </summary>
+    /// <summary>
+    /// A codec that can read a radio must be able to write back what it read. The image-backed
+    /// checks already round-trip a real image through `Encode`/`Decode`, but they never ran the
+    /// **validator** over the result — so a capability limit that is merely too narrow sails
+    /// through every one of them and only fails when somebody tries to write.
+    ///
+    /// That happened: the HA1G declared a 13-character name limit as 12, on CHIRP's authority,
+    /// and the radio's own factory zone `5W 20kHz Rptr` is 13. Plugmatic could read the radio
+    /// and then refused to write back the codeplug it had just read, which is a contradiction
+    /// that can only mean the capabilities are wrong. Capability limits are as capable of being
+    /// the bug as the byte layout is.
+    /// </summary>
+    [Theory, MemberData(nameof(Radios))]
+    public void A_real_image_decodes_into_something_this_radio_is_allowed_to_hold(string model)
+    {
+        var radio = Conformance.Radio(model);
+        if (Conformance.RealImage(radio) is not { } image) return;
+
+        var decoded = radio.Codec.Decode(image);
+        var caps = radio.Codec.Capabilities;
+        var errors = new List<string>();
+
+        // Deliberately only the limits — can this radio *hold* what we just read. Not the
+        // policy rules (I4, duplicate detection): those say what plugmatic may **generate**,
+        // and an operator's own codeplug is entitled to contain two channels on one frequency
+        // or a weather channel somebody set to transmit. Judging existing data by rules meant
+        // for generated data produces noise that trains people to ignore the check.
+        void Limit(string what, int have, int max)
+        {
+            if (max > 0 && have > max) errors.Add($"{have} {what} exceed the declared limit {max}");
+        }
+        Limit("channels", decoded.Channels.Count, caps.MaxChannels);
+        Limit("zones", decoded.Zones.Count, caps.MaxZones);
+        Limit("contacts", decoded.Contacts.Count, caps.MaxContacts);
+        Limit("group lists", decoded.RxGroupLists.Count, caps.MaxGroupLists);
+        Limit("scan lists", decoded.ScanLists.Count, caps.MaxScanLists);
+
+        void Width(string what, string name, int max)
+        {
+            if (name.Length > max)
+                errors.Add($"{what} name '{name}' is {name.Length} of a declared {max}");
+        }
+        foreach (var c in decoded.Channels) Width("channel", c.Name, caps.MaxNameLength);
+        foreach (var z in decoded.Zones) Width("zone", z.Name, caps.MaxNameLength);
+        foreach (var c in decoded.Contacts) Width("contact", c.Name, caps.MaxNameLength);
+        foreach (var g in decoded.RxGroupLists) Width("group list", g.Name, caps.MaxListNameLength);
+        foreach (var l in decoded.ScanLists) Width("scan list", l.Name, caps.MaxListNameLength);
+
+        Assert.True(errors.Count == 0,
+            $"{model}: the codec read this radio's own codeplug and the capabilities then say it " +
+            $"cannot hold it, so plugmatic could not write back what it just read:\n  " +
+            string.Join("\n  ", errors));
+    }
+
+    [Theory, MemberData(nameof(Radios))]
+    public void A_radio_that_cannot_write_explains_itself(string model)
+    {
+        var radio = Conformance.Radio(model);
+        if (radio.SupportsWrite) return;
+        Assert.False(string.IsNullOrWhiteSpace(radio.WriteBlockedReason),
+            $"{model} has SupportsWrite=false but no WriteBlockedReason, so `plugmatic write " +
+            "--radio " + model + "` cannot tell the operator what is actually missing.");
+    }
+
     [Theory, MemberData(nameof(Radios))]
     public void Capabilities_are_internally_consistent(string model)
     {

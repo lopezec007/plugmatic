@@ -375,6 +375,13 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         foreach (var zone in plug.Zones.Where(z => Rank(z) == 3))
             zone.ChannelNames.Sort((a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
 
+        // ---- fit the radio's zone list ----
+        // A radio can have zones and still not have many: the HA1G holds 16, and a county
+        // with 142 repeaters in range produces 32. Merging is done here, after the sort, so
+        // it can keep the zones that are chosen deliberately and combine only the place ones.
+        if (caps.HasZones && plug.Zones.Count > caps.MaxZones)
+            MergePlaceZones(plug, caps, z => Rank(z) == 3, notes);
+
         // ---- memory order on a radio with no zones ----
         // Where there is no zone selector the memory list *is* the interface, so the same
         // grouping has to be expressed by position instead: yours, GMRS, everything else
@@ -460,6 +467,15 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
     private void BuildScanLists(Codeplug plug, List<string> notes)
     {
         int maxReferencable = caps.MaxScanLists;
+        if (maxReferencable == 0)
+        {
+            // A radio that carries no scan lists at all does not need this said once per
+            // zone; it is one fact about the radio, not a problem with each zone.
+            if (plug.Zones.Count > 0)
+                notes.Add("Scan lists are not generated for this radio: plugmatic does not model " +
+                          "its scan-list section yet, so the radio's own lists are left as they are.");
+            return;
+        }
         var listNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var zone in plug.Zones)
         {
@@ -551,6 +567,83 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
     /// A single repeater larger than the whole limit falls back to chunking, which cannot
     /// happen with the profile's talkgroup cap but is not worth crashing over.
     /// </summary>
+    /// <summary>
+    /// Bring a plug down to the radio's zone limit by combining **place** zones, leaving the
+    /// deliberate ones — yours, ham calling, GMRS, NOAA — untouched.
+    ///
+    /// Place zones are the numerous ones and the least individually meaningful: nobody picks
+    /// "Berthoud" off a zone list on purpose, they scroll to roughly where they are. Merging
+    /// alphabetically-adjacent places keeps that scroll working, where dropping the far ones
+    /// would quietly lose repeaters the operator can see on the map.
+    ///
+    /// Channels are never removed from the plug, only regrouped: a channel that will not fit
+    /// any zone stays in memory and is reachable by number.
+    /// </summary>
+    private static void MergePlaceZones(Codeplug plug, RadioCapabilities caps,
+                                        Func<Zone, bool> isPlace, List<string> notes)
+    {
+        var places = plug.Zones.Where(isPlace).ToList();
+        if (places.Count == 0) return;
+
+        int reserved = plug.Zones.Count - places.Count;
+        int available = caps.MaxZones - reserved;
+        if (available < 1)
+        {
+            notes.Add($"NOTE: this radio holds {caps.MaxZones} zones and the fixed ones " +
+                      $"(yours, ham calling, GMRS, NOAA) already fill them, so {places.Count} " +
+                      "place zone(s) were not created. Their channels are still in memory.");
+            plug.Zones.RemoveAll(z => isPlace(z));
+            return;
+        }
+        if (places.Count <= available) return;
+
+        // Pack in the order they already sit in — alphabetical — so a merged zone is a
+        // contiguous run of the alphabet rather than an arbitrary handful.
+        var merged = new List<Zone>();
+        int remainingZones = available;
+        int index = 0;
+        while (index < places.Count && merged.Count < available)
+        {
+            int left = places.Count - index;
+            int take = Math.Max(1, (int)Math.Ceiling(left / (double)remainingZones));
+            var group = new Zone { Name = places[index].Name };
+            int taken = 0;
+            while (taken < take && index < places.Count)
+            {
+                var next = places[index];
+                if (taken > 0
+                    && group.ChannelNames.Count + next.ChannelNames.Count > caps.MaxChannelsPerZone)
+                    break;
+                group.ChannelNames.AddRange(next.ChannelNames);
+                index++;
+                taken++;
+            }
+            if (taken > 1)
+            {
+                // Trim the place, never the suffix: "Allenspark +" reads as a typo, and the
+                // count is the part that says this zone holds more than its name.
+                string suffix = $" +{taken - 1}";
+                group.Name = Fit(places[index - taken].Name,
+                                 Math.Max(1, caps.MaxNameLength - suffix.Length)) + suffix;
+            }
+            merged.Add(group);
+            remainingZones = Math.Max(1, remainingZones - 1);
+        }
+        // Anything still unplaced could not be merged without breaking the per-zone limit.
+        int orphanZones = places.Count - index;
+
+        int first = plug.Zones.FindIndex(z => isPlace(z));
+        plug.Zones.RemoveAll(z => isPlace(z));
+        plug.Zones.InsertRange(first < 0 ? plug.Zones.Count : first, merged);
+
+        notes.Add($"NOTE: this radio holds {caps.MaxZones} zones; {places.Count} place zones were " +
+                  $"combined into {merged.Count} (named \"first place +N\"). Channel names and " +
+                  "memory positions are unchanged." +
+                  (orphanZones > 0
+                      ? $" {orphanZones} place zone(s) did not fit at all — their channels remain in memory."
+                      : ""));
+    }
+
     private static List<Zone> SplitByRepeater(
         Zone zone, Dictionary<string, string> sourceOf, int limit, int nameWidth, List<string> notes)
     {
