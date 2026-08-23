@@ -24,9 +24,16 @@ public sealed class Uv5rCodec : IRadioCodec
     public int ImageSize => Layout.ImageSize;
 
     /// <summary>
-    /// Both read off this radio's display. They are what established that the tone field is a
-    /// one-based index into the standard DCS table rather than the octal digits — the codec
+    /// All four read off this radio's display. The DCS pair established that the tone field is
+    /// a one-based index into the standard DCS table rather than the octal digits — the codec
     /// had been reading 47 as D047, and the radio says D263, which is the 47th code.
+    ///
+    /// The CTCSS pair covers the other half of the same field, and does two jobs. It confirms
+    /// that 670 and up is tenths of a hertz, at both ends of the range at once. And because
+    /// both channels showed their tone under TX with RX off, it settles which of `0x08` and
+    /// `0x0A` is which: every channel of every codeplug seen so far carries its tone in `0x0A`
+    /// with `0x08` zero, so the two being swapped would have been invisible to the round trip,
+    /// to conformance, and to the image itself. [format §2.1]
     /// </summary>
     public IReadOnlyList<HardwareAnchor> Anchors =>
     [
@@ -34,6 +41,10 @@ public sealed class Uv5rCodec : IRadioCodec
             "channel 'RU-High', this unit, 2026-08-22"),
         new("DCS", "71", "D445N", () => ToneCodec.Decode(71).ToString(),
             "channel 'RU-Low', this unit, 2026-08-22"),
+        new("CTCSS", "2257", "225.7", () => ToneCodec.Decode(2257).ToString(),
+            "channel 44 'KD0SSP' TX tone, RX off, this unit, 2026-08-23"),
+        new("CTCSS", "770", "77.0", () => ToneCodec.Decode(770).ToString(),
+            "channel 100 'W9SL' TX tone, RX off, this unit, 2026-08-23"),
     ];
 
     public RadioCapabilities Capabilities { get; } = new(
@@ -96,7 +107,9 @@ public sealed class Uv5rCodec : IRadioCodec
                 RawRecord = rec.ToArray(),
                 MemoryIndex = i,                 // the slot IS the channel number here [§2]
             };
-            if (ch.Name.Length == 0) ch.Name = $"CH{i + 1}";
+            // This radio numbers its memories from zero on the display, so slot 44 is the
+            // channel the operator sees as 44. Naming it CH45 sends them to the wrong one.
+            if (ch.Name.Length == 0) ch.Name = $"CH{i}";
             plug.Channels.Add(ch);
         }
         return plug;
@@ -158,7 +171,7 @@ public sealed class Uv5rCodec : IRadioCodec
             }
             if (channel is not AnalogChannel ch)
                 throw new Uv5rFormatException(
-                    $"Channel {i + 1} '{channel.Name}' is digital; this radio is analog only.");
+                    $"Channel {i} '{channel.Name}' is digital; this radio is analog only.");
 
             EncodeChannel(rec, ch, i);
             WriteName(name, ch.Name);

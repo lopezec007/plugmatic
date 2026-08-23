@@ -81,9 +81,9 @@ present only if bit *i* of the channel bitmap is set (LSB-first within each byte
 | 0x08 | bits 5–4 bandwidth | 0 = 12.5 kHz, 1 = 25 kHz |
 | 0x08 | bits 7–6 repeater mode | 0 simplex, 1 TX = RX + offset, 2 TX = RX − offset |
 | 0x09 | bit 5 RX-only | the `TxPermit: Inhibited` mapping |
-| 0x0A | u8 TX CTCSS index | index into the radio's tone table, which **starts at 62.5 Hz** — 100.0 Hz is index **13**, not 12 (**verified: hw** 2026-08-22) |
-| 0x0B | u8 RX CTCSS index | |
-| 0x0C | u16 LE TX DCS code | low 9 bits = the octal code as an integer, bit 15 = inverted (**verified: hw** 2026-08-22 — raw 0x003B displayed as 073N; the inverted flag is untested) |
+| 0x0A | u8 TX CTCSS index | index into the radio's tone table, which **starts at 62.5 Hz** — 100.0 Hz is index **13**, not 12 (**verified: hw** 2026-08-22 at index 12, and 2026-08-23 at indices 5 and 45) |
+| 0x0B | u8 RX CTCSS index | the receive half of the same pair (**verified: hw** 2026-08-23 — two channels showed their tone under TX with RX **off**, which is the only thing that has told 0x0A and 0x0B apart) |
+| 0x0C | u16 LE TX DCS code | bits 0–8 = the octal code as an integer, **bit 9 = inverted**; bits 10–15 unused and zero in everything the radio writes (**verified: hw** 2026-08-23, §3.1) |
 | 0x0E | u16 LE RX DCS code | |
 | 0x14 | u32 LE TX contact index | into the contact table |
 | 0x18 | u8 radio-ID index | which of the 250 radio IDs transmits here |
@@ -125,6 +125,47 @@ Repeater-mode bits (0x08 bits 7–6), **verified: hw**: 0 simplex, 1 TX = RX + o
 2 TX = RX − offset. Mode bits 1–0: 0 analog, 1 digital (verified against channels whose
 names say so). Bandwidth bit 4 and power bits 3–2 look consistent but are not yet
 independently confirmed.
+
+### 3.1 DCS: the code, and the polarity bit
+
+The u16 at `0x0C` (TX) and `0x0E` (RX) carries both:
+
+| Bits | Meaning |
+|---|---|
+| 0–8 | the conventional octal DCS code as an integer — `0o445` is `0x125` |
+| 9 | **inverted polarity** |
+| 10–15 | unused; zero in everything the radio writes |
+
+The code half was settled on 2026-08-22: `W0TX 825` stores `0x003B` and the radio shows
+**073N**. Being arithmetic rather than a table lookup, one reading constrains the whole
+conversion, and `0x0325` → 445 later confirmed it at a value that reaches bit 8.
+
+**Polarity took two attempts, and the first was wrong.** Bit 15 had been credited as the
+inverted flag on the strength of nothing but being the only spare bit in the word — an
+assumption that sat in this document, the codec and the debt list, unchallenged, because no
+repeater within 60 miles publishes an inverted code and so no codeplug ever contained one.
+
+Testing it took a channel written on purpose: `Invert Test` at raw `0x8125` (D445, bit 15
+set), against `GMRS RU-Low` at `0x0125`, the same code with that bit clear, so the two differ
+by exactly one bit. The radio displayed **both as 445N**, and a full read returned `0x8125`
+unchanged — it stored the bit and disregarded it.
+
+What settled it is the method that settled the scan-list index: **let the radio encode it.**
+Setting that same channel to 445I from the radio's own menu changed exactly **one byte in the
+whole 1.67 MB image** — `0x0D`, from `0x81` to `0x03`. Bit 15 cleared, bit 9 set, the code
+untouched, and `0x09` did not move either, so the signalling-mode nibble is not involved
+(mode 3 was the standing hypothesis and the diff disposed of it).
+
+```
+before  0x8125   1000 0001 0010 0101   written by plugmatic, displays 445N
+after   0x0325   0000 0011 0010 0101   written by the radio,   displays 445I
+                 ^      ^
+              bit 15  bit 9
+```
+
+Both values are kept as anchors — the one the radio wrote, and the one it refused to honour.
+The second is worth as much as the first: it is the only record of what a wrong guess looked
+like from the outside, which was indistinguishable from success until somebody looked.
 
 ## 4. Zones, contacts, radio IDs (verified) — scan/group lists (pending)
 
@@ -173,9 +214,17 @@ contact index; apparently a house style worth expecting on any new radio.)
 
 - **Tones** — the channel's signalling-mode bits (0x09: bits 1–0 RX, bits 3–2 TX)
   select which tone field applies: 0 none, 1 CTCSS (index at 0x0A tx / 0x0B rx),
-  2 DCS (u16 at 0x0C tx / 0x0E rx). **VERIFY** — every channel in this codeplug has
-  mode 0, so the CTCSS index table and DCS bit layout remain unconfirmed; decoding
-  without the mode gate produced bogus tones from unused bytes.
+  2 DCS (u16 at 0x0C tx / 0x0E rx). Decoding without the mode gate produces bogus
+  tones out of unused bytes. **verified: hw** — the CTCSS table at indices 5, 12 and
+  45, and the TX/RX split by two channels showing their tone under TX with RX off.
+  Only the DCS `0x8000` inverted-polarity bit is still unconfirmed (§ anchors).
+
+  This note previously read "**VERIFY** — every channel in this codeplug has mode 0,
+  so the CTCSS index table and DCS bit layout remain unconfirmed". That was true of
+  the factory image it was written against and stopped being true the moment the radio
+  carried a generated plug, but the note stayed put. A VERIFY marker describes the
+  evidence at the time it was written, not a standing fact — recheck them against the
+  current image rather than trusting the wording.
 
 - **Channel TX contact index** (u32 at 0x14): reads **0 on every channel of this
   radio**, including analog ones. That is suspicious for a real codeplug — a per-channel
@@ -203,6 +252,10 @@ them keeps the write surface small.
 | 2026-08-10 | Scan-list and group-list records, channel→list indices | **verified** |
 | 2026-08-22 | CTCSS index table — **starts at 62.5 Hz**, 100.0 is index 13 | **verified** (radio displayed 97.4 on a channel written as index 12) |
 | 2026-08-22 | DCS code field — low 9 bits, octal as integer | **verified** (raw 0x003B → displayed 073N) |
+| 2026-08-23 | CTCSS table at two more indices | **verified** — `KD0SSP` (zone Lakewood) shows 225.7 at index 45, `W9SL` (zone Aurora) shows 77.0 at index 5; with index 12 that spans the table and a shift anywhere across it now fails |
+| 2026-08-23 | `0x0A`/`0x0C` are TX, `0x0B`/`0x0E` are RX | **verified** — both channels show the tone under TX with RX off; every analog channel here has the RX pair zeroed, so no image could have settled it |
+| 2026-08-23 | DCS `0x8000` is **not** the inverted-polarity bit | **disproven** — channel `Invert Test` written as raw 0x8125 displays as **445N**; a fresh read returns 0x8125 unchanged, so the radio kept the bit and ignored it |
+| 2026-08-23 | DCS inverted polarity is **bit 9** (`0x0200`) | **verified** — the radio was made to encode 445I itself; exactly one byte of the 1.67 MB image moved, `0x81`→`0x03`, leaving 0x0325 = 0o445 with bit 9 set |
 | 2026-08-22 | Channel record reserved bytes — only 0x1B/0x1C ever hold 0xFF | **verified** across all 84 factory records |
 | 2026-08-10 | **Byte stability: three full reads, identical (same MD5)** | **verified — no volatile regions**, so `Compare` needs no masks |
 | 2026-08-10 | **Round trip `Encode(Decode(img), img) == img` on the real image** | **verified byte-exact** |

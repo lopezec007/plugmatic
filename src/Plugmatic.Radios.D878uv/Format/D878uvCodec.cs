@@ -18,6 +18,14 @@ public sealed class D878uvCodec : IRadioCodec
     /// <summary>
     /// Only what a human actually read off this radio. Nothing derived: an anchor whose value
     /// was computed from the table it is supposed to be checking proves nothing at all.
+    ///
+    /// The CTCSS readings span indices 5, 12 and 45, which is what a table lookup needs — being
+    /// right at one index says nothing about any other, and a table shifted anywhere across that
+    /// span now fails loudly. The two from 2026-08-23 were also read with the **receive tone
+    /// off**, which is what fixes `0x0A` as the transmit index and `0x0B` as the receive one:
+    /// every analog channel in this codeplug carries its tone in the TX pair with the RX pair
+    /// zeroed, so the two being swapped would have round-tripped byte-exactly and passed the
+    /// entire suite while the radio transmitted no tone at all. [format §3]
     /// </summary>
     public IReadOnlyList<HardwareAnchor> Anchors =>
     [
@@ -25,9 +33,26 @@ public sealed class D878uvCodec : IRadioCodec
         // showing 97.4, not the 100.0 the old table claimed for that index.
         new("CTCSS", "index 12", "97.4",
             () => ToneCodec.Decode(1, 12, 0).ToString(), "W0QEY Local, this unit, 2026-08-22"),
+        // Top and bottom of the range in use, 33 indices apart and bracketing the one above.
+        new("CTCSS", "index 45", "225.7",
+            () => ToneCodec.Decode(1, 45, 0).ToString(),
+            "KD0SSP TX tone, RX off, zone Lakewood, this unit, 2026-08-23"),
+        new("CTCSS", "index 5", "77.0",
+            () => ToneCodec.Decode(1, 5, 0).ToString(),
+            "W9SL TX tone, RX off, zone Aurora, this unit, 2026-08-23"),
         // DCS here is a 9-bit octal code, not a table index — raw 0x003B showed as 073N.
         new("DCS", "0x003B", "D073N",
             () => ToneCodec.Decode(2, 0, 0x003B).ToString(), "W0TX 825, this unit, 2026-08-22"),
+        // Polarity, and the strongest kind of evidence there is: the radio wrote this value
+        // itself. Setting 'Invert Test' to 445I from its own menu changed exactly one byte of
+        // the image, leaving 0x0325 — the code in bits 0-8 with bit 9 set.
+        new("DCS", "0x0325", "D445I",
+            () => ToneCodec.Decode(2, 0, 0x0325).ToString(),
+            "Invert Test, set from the radio's own menu and read back, this unit, 2026-08-23"),
+        // The counter-example that disproved bit 15: written by this codec, displayed as 445N.
+        new("DCS", "0x8125", "D445N",
+            () => ToneCodec.Decode(2, 0, 0x8125).ToString(),
+            "Invert Test before the menu edit, this unit, 2026-08-23"),
     ];
 
     public RadioCapabilities Capabilities { get; } = new(
@@ -53,6 +78,13 @@ public sealed class D878uvCodec : IRadioCodec
             new(PowerLevel.Low, 1m), new(PowerLevel.Medium, 2.5m),
             new(PowerLevel.High, 5m), new(PowerLevel.Turbo, 7m),
         ],
+
+        // Restored 2026-08-23 once the radio was made to encode an inverted code itself: the
+        // flag is bit 9, not the bit 15 this codec had been writing. Withdrawn for the few
+        // hours in between, which was the right state to be in while the representation was
+        // unknown — programming a polarity the radio does not honour is silently wrong on the
+        // air. [format §3.1]
+        SupportsInvertedDcs = true,
     };
 
     /// <summary>
@@ -741,6 +773,15 @@ public sealed class D878uvCodec : IRadioCodec
 /// <summary>CTCSS/DCS decoding for AnyTone channel records. [format §3]</summary>
 internal static class ToneCodec
 {
+    /// <summary>DCS code: bits 0-8, the conventional octal code as an integer. [format §3.1]</summary>
+    private const int CodeMask = 0x01FF;
+
+    /// <summary>
+    /// DCS inverted polarity: bit 9, directly above the code. Established by having the radio
+    /// encode one itself — 445I came back as 0x0325, where 0o445 is 0x125. [format §3.1]
+    /// </summary>
+    private const int Inverted = 0x0200;
+
     /// <summary>
     /// The radio's CTCSS table, tenths of Hz, in the index order the channel record uses.
     ///
@@ -761,17 +802,28 @@ internal static class ToneCodec
 
     /// <summary>
     /// signallingMode: 0 = none, 1 = CTCSS (index), 2 = DCS (code). Anything else is
-    /// treated as none. Both tables are now hardware-verified: the CTCSS index against a
-    /// channel the radio displayed as 100.0 Hz, and the DCS 9-bit octal code against
-    /// `W0TX 825`, written as raw 0x003B and displayed by the radio as 073N.
-    /// (2026-08-22. The inverted flag at 0x8000 is still untested — no repeater in range
-    /// publishes an inverted code.)
+    /// treated as none. Both tables are hardware-verified: the CTCSS index at three points
+    /// spanning the table (5 → 77.0, 12 → 97.4, 45 → 225.7), and the DCS 9-bit octal code
+    /// against `W0TX 825`, written as raw 0x003B and displayed by the radio as 073N.
+    ///
+    /// **DCS polarity is bit 9, not bit 15** — the bit immediately above the 9-bit code, so
+    /// code and polarity together occupy bits 0-9 and nothing above them is used.
+    ///
+    /// 0x8000 was assumed to be the inverted flag for three radios on the strength of being
+    /// the only spare bit in the word. It is not. A channel written as raw 0x8125 (D445 with
+    /// bit 15 set) displayed as **445N**, and re-read as 0x8125 — the radio stored that bit
+    /// and ignored it. Setting the same channel to 445I from the radio's own menu changed
+    /// exactly one byte in the whole 1.67 MB image, `0x81` to `0x03`: bit 15 cleared, bit 9
+    /// set, code untouched. (hw-verified 2026-08-23, `Invert Test` on this unit.)
+    ///
+    /// The signalling-mode nibble at 0x09 did not move, so mode 3 is not involved either —
+    /// that was the first guess and the diff disposed of it.
     /// </summary>
     public static SelectiveCall Decode(int signallingMode, byte ctcssIndex, ushort dcsCode) => signallingMode switch
     {
         1 when ctcssIndex < CtcssTenths.Length => SelectiveCall.Ctcss(CtcssTenths[ctcssIndex] / 10m),
         2 when dcsCode is not 0xFFFF => SelectiveCall.Parse(
-            $"D{Convert.ToString(dcsCode & 0x01FF, 8).PadLeft(3, '0')}{((dcsCode & 0x8000) != 0 ? "I" : "N")}"),
+            $"D{Convert.ToString(dcsCode & CodeMask, 8).PadLeft(3, '0')}{((dcsCode & Inverted) != 0 ? "I" : "N")}"),
         _ => SelectiveCall.None,
     };
 
@@ -791,9 +843,9 @@ internal static class ToneCodec
                         $"CTCSS {call} is not one of the radio's {CtcssTenths.Length} standard tones.");
                 return (1, (byte)index, 0);
             case ToneKind.Dcs:
-                if (call.Value is < 0 or > 0x01FF)
+                if (call.Value is < 0 or > CodeMask)
                     throw new D878FormatException($"DCS code {call} does not fit the radio's 9-bit field.");
-                return (2, 0, (ushort)(call.Value | (call.Inverted ? 0x8000 : 0)));
+                return (2, 0, (ushort)(call.Value | (call.Inverted ? Inverted : 0)));
             default:
                 return (0, 0, 0);
         }

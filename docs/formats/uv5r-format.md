@@ -17,7 +17,11 @@ Normative for `Plugmatic.Radios.Uv5r/Format`. Derived from this radio's own imag
 
 ## 2. Channels
 
-**Records**: `0x0000 + n × 0x10`, n = 0…127.
+**Records**: `0x0000 + n × 0x10`, n = 0…127. The radio numbers its memories **from zero on the
+display**, so slot `n` is the channel the operator sees as `n` — slot 44 is channel 44, not 45.
+(verified: hw — `KD0SSP` at slot 44 and `W9SL` at slot 100 were found under exactly those
+numbers.) Anything shown to a person must use that numbering, or it sends them to the wrong
+memory.
 **Names**: `0x1000 + n × 0x10`, ASCII, `0xFF`-padded. The two tables run in parallel — the
 non-`0xFF` runs in this radio's image mirror each other exactly at +0x1000. (verified: hw.)
 
@@ -28,8 +32,8 @@ An **unused channel is `0xFF` throughout**, both record and name. (verified: hw 
 |---|---|---|
 | 0x00 | 4 | RX frequency — BCD, **least-significant byte first**, unit 10 Hz |
 | 0x04 | 4 | TX frequency, same encoding |
-| 0x08 | 2 | RX tone, u16 LE (§2.1) |
-| 0x0A | 2 | TX tone, u16 LE |
+| 0x08 | 2 | RX tone (decode/squelch), u16 LE (§2.1) — (verified: hw, §2.1) |
+| 0x0A | 2 | TX tone (encode), u16 LE — (verified: hw, §2.1) |
 | 0x0C | 1 | unknown — `0x00` on every channel of this radio; carried forward untouched |
 | 0x0D | 1 | unknown — `0x00` on every channel; carried forward untouched |
 | 0x0E | 1 | bit 0 = **low power** (verified: hw, §2.2) |
@@ -49,9 +53,22 @@ One u16 carrying two different things, in ranges that do not overlap:
 | `1`…`104` | **one-based index into the standard DCS code table** — 47 is D263, the 47th code |
 | `670`…`2541` | CTCSS, tenths of a Hz — 1273 is 127.3 |
 
-(verified: hw. CTCSS from six distinct standard tones in this radio's codeplug. DCS from two
-channels read off the radio's own display: `RU-High` shows **D263** and stores 47, `RU-Low`
-shows **D445** and stores 71 — the 47th and 71st codes.)
+(verified: hw, all four off the radio's display. DCS from `RU-High`, which shows **D263** and
+stores 47, and `RU-Low`, which shows **D445** and stores 71 — the 47th and 71st codes. CTCSS
+from channel 44 `KD0SSP`, which shows **225.7** and stores 2257, and channel 100 `W9SL`, which
+shows **77.0** and stores 770 — the top and bottom of the range in use.)
+
+An earlier version of this section claimed CTCSS was verified on the strength of "six distinct
+standard tones in this radio's codeplug". That is the image agreeing with a table of plausible
+values, not a reading, and it would have held just as well if the field had meant something
+else entirely. It is recorded here because the claim survived several passes unchallenged.
+
+**Which field is which is part of the same reading.** Both CTCSS channels showed their tone
+under the transmit tone with the receive tone off, which is what fixes `0x08` as RX and `0x0A`
+as TX. Nothing in the data could have settled it: every channel of every codeplug seen so far
+— including the operator's own, from before this tool touched the radio — carries its tone in
+`0x0A` with `0x08` zero, so a swap would have round-tripped byte-exactly and passed every
+check in the suite while transmitting no tone at all.
 
 Because DCS is an *index* rather than the code itself, the two ranges cannot collide and
 there is nothing to disambiguate.
@@ -109,7 +126,9 @@ The protocol additionally never writes `0x0CF0-0x0D00` or `0x0DF0-0x0E00`
 |---|---|---|
 | 2026-08-22 | Channel record and name table layout, 128 entries | **verified** — all 47 used channels decode to frequencies matching their names |
 | 2026-08-22 | BCD frequency encoding, LSB first, unit 10 Hz | **verified** |
-| 2026-08-22 | CTCSS as tenths of a Hz | **verified** — six distinct standard tones |
+| 2026-08-23 | CTCSS as tenths of a Hz | **verified** — channel 44 `KD0SSP` shows 225.7 storing 2257, channel 100 `W9SL` shows 77.0 storing 770 (supersedes a 2026-08-22 claim resting only on six values in the image being standard tones) |
+| 2026-08-23 | `0x08` is RX tone, `0x0A` is TX tone | **verified** — both CTCSS channels show the tone under TX with RX off; no image could have settled this |
+| 2026-08-23 | Memories are numbered from zero on the display | **verified** — slots 44 and 100 appear as channels 44 and 100 |
 | 2026-08-22 | Low-power bit (0x0E b0), wide bit (0x0F b6) | **verified** — splits exactly along the GMRS 462/467 regulatory line |
 | 2026-08-22 | Receive-only = `FF FF FF FF` TX field | **verified** — CHIRP-written example, 9 bytes moved image-wide |
 | 2026-08-22 | Write framing, ladder step 4 | **verified** — probe landed and restored on an unused slot |

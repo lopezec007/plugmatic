@@ -52,19 +52,13 @@ public class RadioAnchorConformance
     /// Entries here are debts, not exemptions. Each names what nobody has read off the screen
     /// yet. Adding to this list must be a deliberate act, which is why it fails the test below
     /// if the gap is not recorded.
+    ///
+    /// **Empty as of 2026-08-23.** Every tone table on every radio that writes to hardware is
+    /// now pinned to that radio's own display by at least two readings. Keep it that way: a
+    /// new radio arrives with every table unanchored, and the honest move is to add its gaps
+    /// here on the day it is registered rather than to leave the list looking clean.
     /// </summary>
-    private static readonly Dictionary<string, string> KnownAnchorDebts = new(StringComparer.Ordinal)
-    {
-        ["d878uv/CTCSS"] =
-            "one observation (index 12 -> 97.4, the reading that found the off-by-one). The " +
-            "corrected table was written to the radio but 100.0 was never read back off the screen.",
-        ["d878uv/DCS"] =
-            "one observation (0x003B -> D073N). Only three channels in range use DCS and none is inverted, " +
-            "so the 0x8000 inverted-polarity bit is still untested.",
-        ["uv5r/CTCSS"] =
-            "no observation at all. The DCS table on this radio turned out to be an index rather than a " +
-            "code, so its CTCSS table deserves the same scepticism until somebody reads one off the screen.",
-    };
+    private static readonly Dictionary<string, string> KnownAnchorDebts = new(StringComparer.Ordinal);
 
     [Theory, MemberData(nameof(Radios))]
     public void A_radio_that_writes_to_hardware_has_anchors_or_a_recorded_debt(string model)
