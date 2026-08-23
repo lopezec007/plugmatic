@@ -14,6 +14,19 @@ public sealed class Dm32uvCodec : IRadioCodec
 
     public int ImageSize => Dm32Image.Size;
 
+    /// <summary>
+    /// Read off this radio's display on 2026-08-23. Only what a human actually saw — the
+    /// tone word here is a BCD/octal encoding rather than a table index, but that is exactly
+    /// what the AnyTone's CTCSS table looked like until somebody checked it.
+    /// </summary>
+    public IReadOnlyList<HardwareAnchor> Anchors =>
+    [
+        new("CTCSS", "0x0885", "88.5", () => ToneCodec.Decode(0x0885).ToString(),
+            "channel 'KB0VJJ', this unit, 2026-08-23"),
+        new("DCS", "0x8263", "D263N", () => ToneCodec.Decode(0x8263).ToString(),
+            "channel 'GMRS RU-High', this unit, 2026-08-23"),
+    ];
+
     public RadioCapabilities Capabilities { get; } = new(
         Model: "dm32uv",
         MaxChannels: Layout.MaxChannels,
