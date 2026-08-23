@@ -21,6 +21,21 @@ public sealed class Uv5rCodec : IRadioCodec
     /// (162 MHz) is inside the VHF range but is generated receive-only regardless (I4), and
     /// GMRS (462/467 MHz) sits inside the UHF range.
     /// </summary>
+    public int ImageSize => Layout.ImageSize;
+
+    /// <summary>
+    /// Both read off this radio's display. They are what established that the tone field is a
+    /// one-based index into the standard DCS table rather than the octal digits — the codec
+    /// had been reading 47 as D047, and the radio says D263, which is the 47th code.
+    /// </summary>
+    public IReadOnlyList<HardwareAnchor> Anchors =>
+    [
+        new("DCS", "47", "D263N", () => ToneCodec.Decode(47).ToString(),
+            "channel 'RU-High', this unit, 2026-08-22"),
+        new("DCS", "71", "D445N", () => ToneCodec.Decode(71).ToString(),
+            "channel 'RU-Low', this unit, 2026-08-22"),
+    ];
+
     public RadioCapabilities Capabilities { get; } = new(
         Model: "uv5r",
         MaxChannels: 128,

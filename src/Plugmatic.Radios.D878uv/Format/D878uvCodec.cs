@@ -13,6 +13,23 @@ public sealed class D878uvCodec : IRadioCodec
 {
     public static readonly D878uvCodec Instance = new();
 
+    public int ImageSize => Layout.ImageSize;
+
+    /// <summary>
+    /// Only what a human actually read off this radio. Nothing derived: an anchor whose value
+    /// was computed from the table it is supposed to be checking proves nothing at all.
+    /// </summary>
+    public IReadOnlyList<HardwareAnchor> Anchors =>
+    [
+        // The observation that found the bug: a channel written at CTCSS index 12 came out
+        // showing 97.4, not the 100.0 the old table claimed for that index.
+        new("CTCSS", "index 12", "97.4",
+            () => ToneCodec.Decode(1, 12, 0).ToString(), "W0QEY Local, this unit, 2026-08-22"),
+        // DCS here is a 9-bit octal code, not a table index — raw 0x003B showed as 073N.
+        new("DCS", "0x003B", "D073N",
+            () => ToneCodec.Decode(2, 0, 0x003B).ToString(), "W0TX 825, this unit, 2026-08-22"),
+    ];
+
     public RadioCapabilities Capabilities { get; } = new(
         Model: "d878uv",
         MaxChannels: Layout.MaxChannels,

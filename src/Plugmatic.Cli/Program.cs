@@ -3,10 +3,9 @@ using Plugmatic.Cli.Commands;
 using Plugmatic.Cli.Services;
 using Plugmatic.Radios;
 
-// Radio support is registry-driven: adding a radio means registering it here.
-RadioRegistry.Register(Plugmatic.Radios.Dm32uv.Dm32uvRadio.Instance);
-RadioRegistry.Register(Plugmatic.Radios.D878uv.D878uvRadio.Instance);
-RadioRegistry.Register(Plugmatic.Radios.Uv5r.Uv5rRadio.Instance);
+// Radio support is registry-driven; the list lives in RadioSetup so the conformance suite
+// registers exactly what ships.
+Plugmatic.Cli.RadioSetup.RegisterAll();
 
 var root = new RootCommand("plugmatic — DMR radio auto-programmer (Baofeng DM-32UV)");
 

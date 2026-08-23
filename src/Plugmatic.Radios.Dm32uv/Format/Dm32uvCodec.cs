@@ -12,6 +12,8 @@ public sealed class Dm32uvCodec : IRadioCodec
 {
     public static readonly Dm32uvCodec Instance = new();
 
+    public int ImageSize => Dm32Image.Size;
+
     public RadioCapabilities Capabilities { get; } = new(
         Model: "dm32uv",
         MaxChannels: Layout.MaxChannels,

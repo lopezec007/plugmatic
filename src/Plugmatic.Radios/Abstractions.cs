@@ -93,6 +93,19 @@ public sealed record ImageComparison(bool Equal, IReadOnlyList<string> Differenc
 public interface IRadioCodec
 {
     RadioCapabilities Capabilities { get; }
+
+    /// <summary>
+    /// Length in bytes of a complete image for this radio. Lets generic code — the
+    /// conformance suite, tooling — recognise one without knowing the model.
+    /// </summary>
+    int ImageSize { get; }
+
+    /// <summary>
+    /// Facts read off this radio's display, pinning the codec's lookup tables to reality.
+    /// A round trip proves encode and decode are inverses; only these prove either one is
+    /// right. Empty until somebody has looked at the radio. [see HardwareAnchor]
+    /// </summary>
+    IReadOnlyList<HardwareAnchor> Anchors => [];
     byte[] Encode(Codeplug ir, ReadOnlyMemory<byte>? baseImage = null);
     Codeplug Decode(ReadOnlyMemory<byte> image);
     /// <summary>Masked comparison honoring the format doc's volatile-region list.</summary>
