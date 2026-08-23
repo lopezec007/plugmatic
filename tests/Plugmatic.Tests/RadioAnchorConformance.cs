@@ -65,11 +65,9 @@ public class RadioAnchorConformance
             "no observation at all. The DCS table on this radio turned out to be an index rather than a " +
             "code, so its CTCSS table deserves the same scepticism until somebody reads one off the screen.",
         ["dm32uv/CTCSS"] =
-            "one observation (0x0885 -> 88.5). A second with different digits — 0x1273 should read 127.3 " +
-            "on 'W0DMR' — would rule out a nibble-order error that 88.5 alone cannot.",
-        ["dm32uv/DCS"] =
-            "one observation (0x8263 -> D263N). A second with a digit above 3 — 0x8445 should read D445N " +
-            "on 'GMRS RU-Low' — would exercise the 3-bit octal masking that 263 leaves untested.",
+            "one observation (0x0885 -> 88.5), whose nibbles are 0,8,8,5 — a repeat and a zero, so it " +
+            "cannot rule out every ordering error. 0x1035 should read 103.5 on channel 'N2SKY': four " +
+            "distinct nibbles, and no reordering of them lands on another real tone.",
     };
 
     [Theory, MemberData(nameof(Radios))]

@@ -25,6 +25,8 @@ public sealed class Dm32uvCodec : IRadioCodec
             "channel 'KB0VJJ', this unit, 2026-08-23"),
         new("DCS", "0x8263", "D263N", () => ToneCodec.Decode(0x8263).ToString(),
             "channel 'GMRS RU-High', this unit, 2026-08-23"),
+        new("DCS", "0x8445", "D445N", () => ToneCodec.Decode(0x8445).ToString(),
+            "channel 'GMRS RU-Low', this unit, 2026-08-23"),
     ];
 
     public RadioCapabilities Capabilities { get; } = new(
