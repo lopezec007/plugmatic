@@ -23,6 +23,8 @@ public sealed class Dm32uvCodec : IRadioCodec
     [
         new("CTCSS", "0x0885", "88.5", () => ToneCodec.Decode(0x0885).ToString(),
             "channel 'KB0VJJ', this unit, 2026-08-23"),
+        new("CTCSS", "0x1035", "103.5", () => ToneCodec.Decode(0x1035).ToString(),
+            "channel 'N2SKY', this unit, 2026-08-23"),
         new("DCS", "0x8263", "D263N", () => ToneCodec.Decode(0x8263).ToString(),
             "channel 'GMRS RU-High', this unit, 2026-08-23"),
         new("DCS", "0x8445", "D445N", () => ToneCodec.Decode(0x8445).ToString(),

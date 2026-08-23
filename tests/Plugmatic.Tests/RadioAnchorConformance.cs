@@ -64,10 +64,6 @@ public class RadioAnchorConformance
         ["uv5r/CTCSS"] =
             "no observation at all. The DCS table on this radio turned out to be an index rather than a " +
             "code, so its CTCSS table deserves the same scepticism until somebody reads one off the screen.",
-        ["dm32uv/CTCSS"] =
-            "one observation (0x0885 -> 88.5), whose nibbles are 0,8,8,5 — a repeat and a zero, so it " +
-            "cannot rule out every ordering error. 0x1035 should read 103.5 on channel 'N2SKY': four " +
-            "distinct nibbles, and no reordering of them lands on another real tone.",
     };
 
     [Theory, MemberData(nameof(Radios))]
