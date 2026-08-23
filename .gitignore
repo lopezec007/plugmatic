@@ -19,5 +19,10 @@ __pycache__/
 # Local Python venv for the approved RepeaterBook client
 .venv/
 
-# Config
+# Config. Broad on purpose: a run's generated.yaml is a full codeplug, and one saved into
+# the repo by accident would commit the operator's channels wholesale.
 *.yaml
+
+# ...but the bring-up test fixture is project source, not config. The add-radio skill names
+# it by path, so a copy that exists only on one machine makes that reference a lie.
+!profiles/new-radio-tests.yaml

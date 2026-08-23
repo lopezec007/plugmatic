@@ -1,0 +1,324 @@
+# plugmatic build profile — the bring-up test fixture.
+#
+# Purpose: give a new radio a codeplug that deliberately exercises everything a codec has
+# ever got wrong, so gate 7 and gate 8 do not depend on the operator's local repeaters
+# happening to contain an inverted DCS code or a Turbo-power channel. Every variety that
+# used to arrive by chance is on purpose here.
+#
+#     plugmatic build --radio <model> --location <zip> --profile profiles/new-radio-tests.yaml
+#     plugmatic write --radio <model> --plug <run-dir>
+#
+# THE RULE FOR ADDING A CHANNEL HERE: it must be verifiable by looking at the radio's own
+# screen. A field the display never shows cannot be anchored, and a channel that tests one
+# is taking up a memory slot for nothing. Everything below states its expected reading in
+# its own name, so verifying is "does the screen agree with the label?" rather than
+# cross-referencing a document while holding the radio.
+#
+# The repeater generators are all off on purpose. The fixture is 29 channels in six small
+# zones, so nothing has to be hunted for — the failure this profile exists to prevent is a
+# diagnostic channel sitting 64th of 87 in a zone.
+#
+# Frequencies are amateur simplex allocations, except the two frequency-encoding channels
+# at the ends of the radios' range, which are receive-only. Nothing here transmits outside
+# an amateur band.
+#
+# Expected skips, which are themselves informative — the warnings document what a radio
+# cannot represent:
+#   uv5r    no DMR, no inverted DCS, two power steps only (extralow/low → Low, rest → High)
+#   dm32uv  no Turbo (nearest step used)
+#   any     a band the radio does not cover
+
+name: new-radio-tests
+radiusMi: 1                  # nothing is generated from repeater data; kept small deliberately
+maxChannels: 1000
+zoneStrategy: by-town
+nameStyle: callsign
+namingTemplate: "{khz} {call}"
+maxTalkgroupsPerRepeater: 8
+rxTone: none
+
+# Every generator off. This profile is the test channels and nothing else.
+analogHam: false
+digitalHam: false
+gmrs: false
+noaa: false
+hamCalling: false
+
+talkgroups:
+  - { name: Local 2, id: 2, slot: 2 }
+  - { name: Parrot, id: 9990, private: true, slot: 2 }
+
+channels:
+
+  # ---------------------------------------------------------------- CTCSS
+  # The AnyTone shipped 71 channels one tone low because its table is missing a leading
+  # 62.5 Hz entry and nobody had read one off the screen. These pin the table at both ends
+  # and in the middle, so a shift anywhere across it fails.
+
+  - name: CTC 67.0 T
+    shortName: C67.0
+    rx: 146.400
+    tone:
+      tx: { type: ctcss, tone: 67.0 }
+    radios: [all]
+    zone: Test CTCSS
+
+  - name: CTC 254.1 T
+    shortName: C254.1
+    rx: 146.415
+    tone:
+      tx: { type: ctcss, tone: 254.1 }
+    radios: [all]
+    zone: Test CTCSS
+
+  # Four distinct non-zero digits: survives nibble-order errors that 103.5 (has a zero)
+  # and 141.3 (has a repeat) would let through on a BCD radio like the DM-32.
+  - name: CTC 127.3 T
+    shortName: C127.3
+    rx: 146.430
+    tone:
+      tx: { type: ctcss, tone: 127.3 }
+    radios: [all]
+    zone: Test CTCSS
+
+  # The one channel that can catch a swapped TX/RX tone pair. Every codeplug seen on this
+  # project puts a tone in TX with RX zero, which makes a swap invisible to encode, decode
+  # and the round trip alike. Different values each way is the only way to see it.
+  - name: CTC T100 R123
+    shortName: Csplit
+    rx: 146.445
+    tone:
+      tx: { type: ctcss, tone: 100.0 }
+      rx: { type: ctcss, tone: 123.0 }
+    radios: [all]
+    zone: Test CTCSS
+
+  # The reverse asymmetry: receive tone set, transmit tone off.
+  - name: CTC R88.5
+    shortName: C-R88.5
+    rx: 146.460
+    tone:
+      rx: { type: ctcss, tone: 88.5 }
+    radios: [all]
+    zone: Test CTCSS
+
+  # ---------------------------------------------------------------- DCS
+  # The UV-5R stores DCS as a one-based index into the standard table, not as the octal
+  # digits — it read 47 as D047 where the radio says D263. A small code cannot tell the two
+  # readings apart; a large one can.
+
+  # First code in the standard table (index 1). Small value, and it looks exactly like its
+  # own index — deliberately the case that proves nothing on its own.
+  - name: DCS 023N T
+    shortName: D023N
+    rx: 146.475
+    txTone: D023N
+    radios: [all]
+    zone: Test DCS
+
+  # Last code in the table (index 104). Value and index diverge as far as they can, and
+  # 0o754 = 0x1EC uses the top bit of a 9-bit field, so it also exercises packed-field
+  # masking that a low code leaves untested.
+  - name: DCS 754N T
+    shortName: D754N
+    rx: 146.490
+    txTone: D754N
+    radios: [all]
+    zone: Test DCS
+
+  # Same code, opposite polarity: differs from the channel above by exactly the inverted
+  # bit, so a disagreement isolates to polarity alone. Skipped on the UV-5R, which has no
+  # representation for an inverted code.
+  #
+  # This is the channel class that caught the AnyTone's polarity bug on 2026-08-23: the
+  # codec had been writing bit 15 and the flag is bit 9, so every inverted code it programmed
+  # came out normal, silently. Three radios went by without anyone noticing, because no
+  # repeater in range publishes an inverted code and so no generated codeplug ever held one.
+  # That is the entire argument for this file.
+  - name: DCS 754I T
+    shortName: D754I
+    rx: 146.505
+    txTone: D754I
+    radios: [all]
+    zone: Test DCS
+
+  # The historical case: the UV-5R stores this one as 47.
+  - name: DCS 263N T
+    shortName: D263N
+    rx: 146.535
+    txTone: D263N
+    radios: [all]
+    zone: Test DCS
+
+  - name: DCS T023 R754
+    shortName: Dsplit
+    rx: 146.550
+    txTone: D023N
+    rxTone: D754N
+    radios: [all]
+    zone: Test DCS
+
+  # ---------------------------------------------------------------- Power
+  # Two bugs live here. The AnyTone decoded raw 2 and 3 both as High, so 25 channels stayed
+  # on Turbo through a read-modify-write that believed they were already correct. And both
+  # codecs once wrote (int)ch.Power straight to the wire, which adding a step at either end
+  # of the enum would have silently renumbered.
+
+  - name: PWR ExtraLow
+    shortName: PwrXLo
+    rx: 146.565
+    power: extralow
+    radios: [all]
+    zone: Test Power
+
+  - name: PWR Low
+    shortName: PwrLo
+    rx: 146.580
+    power: low
+    radios: [all]
+    zone: Test Power
+
+  - name: PWR Medium
+    shortName: PwrMed
+    rx: 147.420
+    power: medium
+    radios: [all]
+    zone: Test Power
+
+  - name: PWR High
+    shortName: PwrHi
+    rx: 147.435
+    power: high
+    radios: [all]
+    zone: Test Power
+
+  - name: PWR Turbo
+    shortName: PwrTurb
+    rx: 147.450
+    power: turbo
+    radios: [all]
+    zone: Test Power
+
+  # ---------------------------------------------------------------- RF
+  # Bandwidth, the two offset directions, an odd split, and receive-only — which is the
+  # safety-critical one, since a radio that cannot express it would transmit on a channel
+  # the builder marked listen-only.
+
+  - name: BW Wide 25k
+    shortName: BWwide
+    rx: 147.465
+    bandwidth: wide
+    radios: [all]
+    zone: Test RF
+
+  - name: BW Narrow 12k5
+    shortName: BWnarr
+    rx: 147.480
+    bandwidth: narrow
+    radios: [all]
+    zone: Test RF
+
+  - name: Offset +600
+    shortName: Off+600
+    rx: 146.700
+    offset: +600 kHz
+    radios: [all]
+    zone: Test RF
+
+  - name: Offset -600
+    shortName: Off-600
+    rx: 147.300
+    offset: -600 kHz
+    radios: [all]
+    zone: Test RF
+
+  # TX given outright rather than as an offset, and not a standard split either way.
+  - name: Odd Split
+    shortName: OddSpl
+    rx: 147.510
+    tx: 147.555
+    radios: [all]
+    zone: Test RF
+
+  - name: RX Only 2m
+    shortName: RXonly
+    rx: 147.525
+    txEnabled: false
+    radios: [all]
+    zone: Test RF
+
+  # Frequency encoding at the ends of the range. Both BCD codecs only ever see 145/446 in
+  # normal use; these exercise digits those never touch. Receive-only, because transmitting
+  # here would be outside an amateur band.
+  # 137.100 is a weather-satellite downlink: FM, receive-only, and low enough to exercise
+  # BCD digits nothing else here touches. Anything below 137.000 is the aviation band,
+  # which is AM — the validator will reject an FM channel there, correctly.
+  - name: Freq Low 137
+    shortName: F137
+    rx: 137.100
+    txEnabled: false
+    radios: [all]
+    zone: Test RF
+
+  - name: Freq High 479
+    shortName: F479
+    rx: 479.975
+    txEnabled: false
+    radios: [all]
+    zone: Test RF
+
+  # ---------------------------------------------------------------- DMR
+  # Analog-only radios are skipped with a note rather than an error.
+
+  - name: DMR CC1 TS1
+    shortName: DmrA
+    rx: 446.000
+    dmr:
+      colorCode: 1
+      timeSlot: 1
+      talkgroup: { name: Local 2, id: 2 }
+    radios: [all]
+    zone: Test DMR
+
+  # Colour code at the top of its 4-bit field, and the other timeslot.
+  - name: DMR CC15 TS2
+    shortName: DmrB
+    rx: 446.025
+    dmr:
+      colorCode: 15
+      timeSlot: 2
+      talkgroup: { name: Local 2, id: 2 }
+    radios: [all]
+    zone: Test DMR
+
+  - name: DMR Private
+    shortName: DmrPrv
+    rx: 446.050
+    dmr:
+      colorCode: 1
+      timeSlot: 2
+      talkgroup: { name: Parrot, id: 9990, type: private }
+    radios: [all]
+    zone: Test DMR
+
+  # A seven-digit talkgroup ID: exercises the full width of the contact field, where a
+  # three-digit TAC number would not.
+  - name: DMR TG 7 digit
+    shortName: DmrBig
+    rx: 446.075
+    dmr:
+      colorCode: 1
+      timeSlot: 1
+      talkgroup: { name: Big TG, id: 3153591 }
+    radios: [all]
+    zone: Test DMR
+
+  # ---------------------------------------------------------------- Names
+  # 16 characters exactly, the AnyTone's limit. The UV-5R shows 7, so `shortName` is what
+  # it gets — and the truncation is the thing being checked.
+
+  - name: Name 16 Chars XY
+    shortName: Name7Ch
+    rx: 446.100
+    radios: [all]
+    zone: Test Names

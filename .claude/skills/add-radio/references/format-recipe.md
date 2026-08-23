@@ -17,6 +17,31 @@ This is how the UV-5R's receive-only encoding was established. Setting two chann
 duplex=off moved exactly 9 bytes: two TX frequency fields to `FF FF FF FF`, plus one
 unrelated settings byte. That is an answer; guessing would not have been.
 
+### The radio's own menu counts as a CPS
+
+Step 2 does not need the vendor software. If the setting is reachable from the front panel,
+**change it there** — no Windows, no CPS install, and the operator is already holding the
+radio. Plugmatic never writes, so nothing it does can confuse the result.
+
+This is the fastest tool in the whole kit for a field whose meaning you cannot guess. The
+AnyTone's DCS polarity flag was found this way in one step, after a whole cycle of writing a
+test channel and reading the display had only managed to prove the *previous* guess wrong:
+
+```
+plugmatic read --radio <m>                    # before
+  … change the one setting on the radio …
+plugmatic read --radio <m>                    # after
+plugmatic dev diffbin <before>/read.bin <after>/read.bin
+```
+
+> `@ 0x00000D (1 bytes differ)` — one byte in 1,669,942. The TX DCS word went `0x8125` →
+> `0x0325`: bit 15 cleared, **bit 9 set**, code untouched. Polarity is bit 9. It also cleared
+> the standing hypothesis (signalling mode 3 at `0x09`) in the same breath, because that byte
+> did not move.
+
+Change **one** setting. A diff with two edits in it is two diffs you now have to separate, and
+the radio may touch bytes of its own on any write.
+
 ## Reading a record
 
 Once you have a record's offset and stride, most fields fall out quickly: BCD frequencies,

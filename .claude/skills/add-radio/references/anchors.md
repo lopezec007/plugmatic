@@ -49,6 +49,7 @@ Pick values that fail loudly under the errors you are actually worried about.
 | BCD nibble ordering | Four **distinct, non-zero** digits. `0x0885` (0,8,8,5) survives several mis-readings; `0x1035` does not |
 | Packed-field masking | A digit near the top of its field's range |
 | Polarity / sign bits | A value that actually uses them — no repeater in range used inverted DCS, so that bit is still untested on every radio here |
+| Two fields swapped | Ask what the **other** field says. Every codeplug seen here puts the tone in TX with RX zero, so a swapped pair round-trips byte-exactly, passes the whole suite, and transmits no tone. "225.7 under TX, RX off" settles it; "225.7" alone does not |
 
 Then check the channel actually carries what you are asking about. Asking whether a *DMR*
 channel shows a CTCSS tone wastes the operator's time and makes you look like you are not
@@ -57,6 +58,61 @@ DMR repeater, which made the question look wrong even though the data was right.
 
 Find the candidates from the image rather than guessing: decode it, group analog channels by
 raw tone word, and pick channel names whose values are diagnostic.
+
+### Or stop depending on what the operator's repeaters happen to contain
+
+`profiles/new-radio-tests.yaml` is a fixture that puts the variety there on purpose: both ends
+of the CTCSS table, the first and last DCS codes, an inverted code, all five power steps, both
+offset directions, receive-only, and a name at the width limit — 28 channels in six small zones
+with every repeater generator switched off, so nothing has to be hunted for.
+
+Build and write it at gate 8 and every anchor you need is one zone away:
+
+```
+plugmatic build --radio <m> --location <zip> --profile profiles/new-radio-tests.yaml
+plugmatic write --radio <m> --plug <run-dir>
+```
+
+This exists because the DCS inverted-polarity bit went untested across three radios for one
+reason: no repeater within 60 miles publishes an inverted code, so no generated codeplug ever
+contained one. Waiting for coverage to arrive by chance is how a gap survives three bring-ups.
+
+Its rule for admitting a channel is that the result must be **visible on the radio's screen** —
+a field the display never shows cannot be anchored, so a channel testing one spends a memory
+slot for nothing. Each channel states its expected reading in its own name, so verifying is
+"does the screen agree with the label?" rather than reading a document while holding a radio.
+
+## Say where it is, not just what it is called
+
+A channel name is not an address. The operator has to physically find the thing before they
+can read it, and on a radio with hundreds of channels across dozens of zones that is the
+expensive part of the whole errand — far more than reading a number off a screen.
+
+Give, for every channel you ask about:
+
+- **The zone**, on any radio that has them, and whereabouts in it. `KD0SSP` is the first of
+  15 in `Lakewood`; `W9SL` is second of three in `Aurora`. Naming the neighbours helps more
+  than a position index, because you can see them on screen at the same time.
+- **The channel number as the radio's own display writes it.** Not your array index.
+- **Which fields to look at**, named the way the radio labels them — transmit/encode tone and
+  receive/decode tone, not `0x0A` and `0x08`.
+
+Decode the zone table for this; the member lists are already in the IR.
+
+**Prefer an anchor that is cheap to reach.** Where several channels carry an equally
+diagnostic value, take the one near the top of a small zone. The AnyTone's original CTCSS
+anchor was `W0QEY`, sitting 64th of 87 in `Fort Collins` — a perfectly good reading that cost
+far more scrolling than it needed to.
+
+### Off-by-one in the *question* is as expensive as off-by-one in the table
+
+The UV-5R numbers its memories **from zero**, so slot 44 is the channel the display calls 44.
+The first bench card asked for "channel 45" and "channel 101" and was wrong on both, because
+the codec had two user-facing strings rendering `i + 1` and nobody had checked them against
+the radio. The reading survived only because the channel names were given too.
+
+Check the radio's display convention before writing a number in front of a person, and make
+the codec's own operator-facing strings use it.
 
 ## Rules
 

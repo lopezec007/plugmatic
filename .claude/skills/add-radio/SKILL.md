@@ -51,7 +51,7 @@ Each gate produces evidence and unlocks the next. `<m>` is the model name.
 | 5 | Encode | Conformance passes with a real image present: modelled fields preserved, encoding idempotent, memory positions kept. |
 | 6 | No-op write | `plugmatic dev writeback <read-run-dir>` — write back the exact image just read. Radio behaves identically. Validates framing, checksums and teardown at zero semantic risk. [ladder 4] |
 | 7 | **Anchors** | **Ask the operator to read tones off the radio's display.** Record as `HardwareAnchor`. This is where the two historical bugs would have been caught. |
-| 8 | Single channel | Encode one channel, write, confirm on the radio's screen, read back. [ladder 5] |
+| 8 | Single channel | Encode one channel, write, confirm on the radio's screen, read back. [ladder 5] Then write `profiles/new-radio-tests.yaml`, which carries every characteristic worth anchoring on purpose rather than hoping the local repeaters supply it. |
 | 9 | Full plug | `SupportsWrite => true`. Full generated plug written and read back. [ladder 6] |
 | 10 | Documented | `docs/formats/<m>-protocol.md`, `<m>-format.md`, and a `docs/deviations.md` entry per surprise. |
 
@@ -64,9 +64,13 @@ silently skipped.
 
 You cannot do these. Ask, then wait.
 
-- **Gate 7, always.** "On channel X, what tone does the radio display?" Ask for two per
-  lookup table, on channels whose values are diagnostic — `references/anchors.md` explains
-  how to choose them, and *check the channel is analog before asking about its CTCSS tone*.
+- **Gate 7, always.** Ask for two readings per lookup table, on channels whose values are
+  diagnostic — `references/anchors.md` explains how to choose them. Give the operator the
+  channel's **address, not just its name**: the zone and whereabouts in it, and the channel
+  number the way the radio's own display numbers it. Finding the channel is the expensive
+  half of the errand. Ask for **both tone fields**, transmit and receive — a swapped pair is
+  invisible to every test in the suite. And *check the channel is analog before asking about
+  its CTCSS tone*.
 - **Before the first write to a slot that holds real data.** Say what will change.
 - **When a read returns nothing.** On a UV-5R this is almost always the volume control, not
   the protocol. Three sessions were lost to that once.

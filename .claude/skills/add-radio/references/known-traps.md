@@ -37,6 +37,27 @@ thing" check then judged a Turbo record correct and left it. 25 channels stayed 
 > read-modify-write encoder cannot tell a wrong record from a right one. Model the extra
 > state even if nothing generates it. Conformance now checks this.
 
+### The spare bit was assumed to be the flag (AnyTone, DCS polarity)
+The DCS word is a 9-bit octal code in a u16. `0x8000` was written down as the inverted-polarity
+bit for no reason other than being the only spare bit left, and that assumption sat in the
+format doc, the codec and the debt list for three radios without ever being tested — because no
+repeater within 60 miles publishes an inverted code, so no codeplug ever contained one.
+
+It is bit 9, directly above the code. The effect of the error was total inversion of meaning:
+the record that *was* inverted decoded as `D445N`, the record that was *not* decoded as
+`D445I`, and asking for an inverted code programmed a normal one on the air. Encode and decode
+shared the constant, so the round trip was byte-exact throughout.
+
+> **Generalises to:** a plausible reading written down in the same voice as a verified one.
+> Grep your own format docs for facts with no `verified:` marker and no capture behind them —
+> those are guesses wearing the same clothes as findings. This one was found only because
+> somebody built a channel specifically to attack it.
+
+> **The tell you get for free:** when a display reading contradicts the codec, *re-read the
+> image before theorising*. The byte came back `0x8125` unchanged, which proved the radio had
+> stored and ignored the bit rather than normalising it — that one check separated "our
+> encoding is wrong" from "our write path is wrong" in a single step.
+
 ### The enum ordinal was also a wire value (DM-32 + AnyTone, power)
 Both codecs wrote `(int)ch.Power` straight to the radio. Adding `ExtraLow` at the bottom of
 `PowerLevel` — required, because the ordinal is the low-to-high ordering `NearestPower`
