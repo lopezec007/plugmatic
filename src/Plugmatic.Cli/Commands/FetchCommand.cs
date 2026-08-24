@@ -110,18 +110,20 @@ public static class FetchCommand
             return;
         }
         Console.WriteLine();
-        Console.WriteLine($"{"Callsign",-10} {"Output",10} {"Input",10} {"Mode",-6} {"CC",2} {"Tone",-7} {"Dist",7}  City (sources)");
+        Console.WriteLine($"{"Callsign",-10} {"Output",10} {"Input",10} {"Mode",-9} {"CC",2} {"Tone",-7} {"Dist",7}  City (sources)");
         foreach (var r in repeaters)
-            Console.WriteLine($"{r.Callsign,-10} {r.Output,10} {r.Input,10} {ModeText(r),-6} " +
+            Console.WriteLine($"{r.Callsign,-10} {r.Output,10} {r.Input,10} {ModeText(r),-9} " +
                               $"{r.ColorCode?.ToString() ?? "-",2} {r.UplinkTone,-7} {r.DistanceKm,6:0.0}km" +
                               $"  {r.City} ({string.Join("+", r.Sources)})");
         Console.WriteLine($"\n{repeaters.Count} repeaters.");
     }
 
-    private static string ModeText(Repeater r) => r.Mode switch
+    private static string ModeText(Repeater r)
     {
-        RepeaterMode.Dmr => "DMR",
-        RepeaterMode.FmAndDmr => "FM+DMR",
-        _ => r.Service == Core.Model.RepeaterService.Gmrs ? "GMRS" : "FM",
-    };
+        var parts = new List<string>(3);
+        if (r.HasFm) parts.Add(r.Service == Core.Model.RepeaterService.Gmrs ? "GMRS" : "FM");
+        if (r.HasDmr) parts.Add("DMR");
+        if (r.HasDStar) parts.Add("DV");
+        return parts.Count > 0 ? string.Join("+", parts) : "?";
+    }
 }

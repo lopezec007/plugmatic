@@ -20,5 +20,6 @@ public static class RadioSetup
         RadioRegistry.Register(Plugmatic.Radios.D878uv.D878uvRadio.Instance);
         RadioRegistry.Register(Plugmatic.Radios.Uv5r.Uv5rRadio.Instance);
         RadioRegistry.Register(Plugmatic.Radios.Ha1g.Ha1gRadio.Instance);
+        RadioRegistry.Register(Plugmatic.Radios.Thd75a.Thd75aRadio.Instance);
     }
 }

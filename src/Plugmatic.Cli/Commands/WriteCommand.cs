@@ -21,16 +21,25 @@ public static class WriteCommand
         foreach (var o in new Option[] { radio, port, plug, image, yes }) cmd.Options.Add(o);
         cmd.SetAction(async (pr, ct) =>
         {
-            var def = Common.Resolve(pr.GetValue(radio));
-            if (!def.SupportsWrite)
-                throw new CliError(
-                    $"{def.DisplayName} support is read-only in this build.\n" +
-                    (def.WriteBlockedReason ?? "The write path has not been established for this radio.") +
-                    "\nReading, decoding and backup are unaffected and complete: " +
-                    $"plugmatic read --radio {def.Model}", 1);
+            // Caught here rather than relying on the top-level handler in Program.cs:
+            // System.CommandLine reports an exception thrown inside an action itself, so it
+            // never reaches that catch. An operator told their radio is read-only should see
+            // the reason, not a stack trace — and this is the first build in which any radio
+            // actually takes that path.
+            try
+            {
+                var def = Common.Resolve(pr.GetValue(radio));
+                if (!def.SupportsWrite)
+                    throw new CliError(
+                        $"{def.DisplayName} support is read-only in this build.\n" +
+                        (def.WriteBlockedReason ?? "The write path has not been established for this radio.") +
+                        "\nReading, decoding and backup are unaffected and complete: " +
+                        $"plugmatic read --radio {def.Model}", 1);
 
-            var source = LoadSource(def, pr.GetValue(plug), pr.GetValue(image));
-            return await WriteFlow.RunAsync(def, new RunManager(), pr.GetValue(port), source, pr.GetValue(yes), ct);
+                var source = LoadSource(def, pr.GetValue(plug), pr.GetValue(image));
+                return await WriteFlow.RunAsync(def, new RunManager(), pr.GetValue(port), source, pr.GetValue(yes), ct);
+            }
+            catch (CliError e) { Console.Error.WriteLine(e.Message); return e.ExitCode; }
         });
         return cmd;
     }
@@ -54,7 +63,7 @@ public static class WriteCommand
             Codeplug ir;
             try { ir = IrYaml.Deserialize(File.ReadAllText(path)); }
             catch (Exception e) { throw new CliError($"Cannot parse {path}: {e.Message}", 1); }
-            var validation = Plugmatic.Core.Validation.CodeplugValidator.Validate(ir, def.Codec.Capabilities);
+            var validation = Plugmatic.Core.Validation.CodeplugValidator.Validate(ir, Common.CapabilitiesFor(def));
             if (validation.Count > 0)
                 throw new CliError("Codeplug validation failed:\n  " + string.Join("\n  ", validation), 1);
             return new WriteFlow.Source(ir, null, Path.GetFileName(path));

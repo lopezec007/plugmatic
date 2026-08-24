@@ -1,5 +1,6 @@
 using System.CommandLine;
 using Plugmatic.Cli.Services;
+using Plugmatic.Core;
 using Plugmatic.Core.Model;
 using Plugmatic.Core.Runs;
 using Plugmatic.Radios;
@@ -80,5 +81,37 @@ public static class Common
         if (!RadioRegistry.TryGet(model, out var radio))
             throw new CliError($"Unsupported radio '{model}'. Supported: {RadioRegistry.SupportedList()}.", 1);
         return radio;
+    }
+
+    /// <summary>
+    /// This radio's capabilities as they apply to **this operator's unit** — the model's own
+    /// declaration, plus any transmit-range modification they have told plugmatic about.
+    ///
+    /// Every command that builds or validates a plug goes through here, so a modified unit is
+    /// treated consistently and an unmodified one is unaffected. `Codec.Capabilities` stays the
+    /// stock claim: it is what the conformance suite checks, and a physical change to one radio
+    /// must not rewrite what the project says the model does.
+    /// </summary>
+    public static RadioCapabilities CapabilitiesFor(IRadioDefinition radio)
+    {
+        var caps = radio.Codec.Capabilities;
+        if (radio.ExtendedTransmit is not { } mod) return caps;
+        var (enabled, _) = ExtendedTxStore.Get(radio.Model);
+        return enabled ? caps with { TxBands = mod.TxBands } : caps;
+    }
+
+    /// <summary>
+    /// Printed wherever a modification is in force, because the whole point of it is that the
+    /// radio will now transmit where it previously refused.
+    /// </summary>
+    public static void AnnounceExtendedTransmit(IRadioDefinition radio)
+    {
+        if (radio.ExtendedTransmit is not { } mod) return;
+        var (enabled, declared) = ExtendedTxStore.Get(radio.Model);
+        if (!enabled) return;
+        Console.WriteLine($"{radio.DisplayName}: {mod.Name} declared for this unit " +
+                          $"{(declared is null ? "" : $"({declared}) ")}— transmit bands are now " +
+                          $"{radio.Codec.Capabilities.BandSummary(mod.TxBands)}.");
+        Console.WriteLine(mod.Caveat);
     }
 }

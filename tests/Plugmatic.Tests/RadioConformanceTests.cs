@@ -37,6 +37,7 @@ public class RadioCapabilityConformance
     public void A_real_image_decodes_into_something_this_radio_is_allowed_to_hold(string model)
     {
         var radio = Conformance.Radio(model);
+        if (!radio.Codec.CanEncode) return;   // decode-only codec; see IRadioCodec.CanEncode
         if (Conformance.RealImage(radio) is not { } image) return;
 
         var decoded = radio.Codec.Decode(image);
@@ -83,6 +84,22 @@ public class RadioCapabilityConformance
         Assert.False(string.IsNullOrWhiteSpace(radio.WriteBlockedReason),
             $"{model} has SupportsWrite=false but no WriteBlockedReason, so `plugmatic write " +
             "--radio " + model + "` cannot tell the operator what is actually missing.");
+    }
+
+    /// <summary>
+    /// A codec that cannot encode must not be offered a write path. The two flags live on
+    /// different objects — `IRadioCodec.CanEncode` and `IRadioDefinition.SupportsWrite` — and
+    /// nothing but this stops them drifting apart into a radio that would be asked to write
+    /// bytes it has no way to produce.
+    /// </summary>
+    [Theory, MemberData(nameof(Radios))]
+    public void A_codec_that_cannot_encode_does_not_claim_to_write(string model)
+    {
+        var radio = Conformance.Radio(model);
+        if (radio.Codec.CanEncode) return;
+        Assert.False(radio.SupportsWrite,
+            $"{model} declares CanEncode=false but SupportsWrite=true, so `plugmatic write` " +
+            "would reach an encoder that throws.");
     }
 
     [Theory, MemberData(nameof(Radios))]
@@ -151,6 +168,7 @@ public class RadioCodecConformance
         // radio claims to have must come back as itself.
         var radio = Conformance.Radio(model);
         var caps = radio.Codec.Capabilities;
+        if (!radio.Codec.CanEncode) return;   // decode-only codec; see IRadioCodec.CanEncode
         if (Conformance.RealImage(radio) is not { } image) return;   // needs a real image; see below
 
         var plug = radio.Codec.Decode(image);
@@ -174,6 +192,7 @@ public class RadioCodecConformance
         // actually express "does not transmit". The UV-5R could not, for three sessions, and
         // refusing to encode was the right answer until the encoding was known.
         var radio = Conformance.Radio(model);
+        if (!radio.Codec.CanEncode) return;   // decode-only codec; see IRadioCodec.CanEncode
         if (Conformance.RealImage(radio) is not { } image) return;
 
         var plug = radio.Codec.Decode(image);
@@ -201,6 +220,7 @@ public class RadioCodecConformance
         // What must hold everywhere is that nothing the IR models changes. Normalising is
         // fine; losing a channel, a tone or a talkgroup is not.
         var radio = Conformance.Radio(model);
+        if (!radio.Codec.CanEncode) return;   // decode-only codec; see IRadioCodec.CanEncode
         if (Conformance.RealImage(radio) is not { } image) return;
 
         var before = radio.Codec.Decode(image);
@@ -241,6 +261,7 @@ public class RadioCodecConformance
         // finds (the AnyTone rewrites out-of-range zone selections). What it may not do is
         // churn — whatever the first pass settles on, the second must leave alone.
         var radio = Conformance.Radio(model);
+        if (!radio.Codec.CanEncode) return;   // decode-only codec; see IRadioCodec.CanEncode
         if (Conformance.RealImage(radio) is not { } image) return;
 
         var first = radio.Codec.Encode(radio.Codec.Decode(image), image);
@@ -254,6 +275,7 @@ public class RadioCodecConformance
         // The UV-5R numbers channels by position, and the first codec compacted a plug with
         // channels at 40-46 and 50-55 down into 0-12, renumbering every one of them.
         var radio = Conformance.Radio(model);
+        if (!radio.Codec.CanEncode) return;   // decode-only codec; see IRadioCodec.CanEncode
         if (Conformance.RealImage(radio) is not { } image) return;
 
         var before = radio.Codec.Decode(image);

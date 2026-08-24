@@ -1,6 +1,7 @@
 using System.CommandLine;
 using Plugmatic.Cli.Services;
 using Plugmatic.Core;
+using Plugmatic.Radios;
 
 namespace Plugmatic.Cli.Commands;
 
@@ -82,11 +83,74 @@ public static class ConfigCommand
         gmrs.Arguments.Add(gmrsMode);
         gmrs.SetAction((pr, _) => Task.FromResult(RunGmrs(pr.GetValue(gmrsMode)!)));
 
+        var extRadio = Common.RadioOption();
+        var extMode = new Argument<string>("action") { Description = "enable | disable | status" };
+        var ext = new Command("extended-tx",
+            "Declare a transmit-range modification performed on your own radio");
+        ext.Arguments.Add(extMode);
+        ext.Options.Add(extRadio);
+        ext.SetAction((pr, _) =>
+            Task.FromResult(RunExtendedTx(Common.Resolve(pr.GetValue(extRadio)), pr.GetValue(extMode)!)));
+
         cmd.Subcommands.Add(set);
         cmd.Subcommands.Add(get);
         cmd.Subcommands.Add(list);
         cmd.Subcommands.Add(gmrs);
+        cmd.Subcommands.Add(ext);
         return cmd;
+    }
+
+    /// <summary>
+    /// A transmit-range modification is a claim about **one physical radio**, so plugmatic
+    /// makes the operator state it per model and records when. It is never inferred, and it is
+    /// never a property of the model — a stock radio handed a plug built for a modified one
+    /// would simply refuse to transmit, which is a confusing way to find out.
+    /// </summary>
+    private static int RunExtendedTx(IRadioDefinition radio, string action)
+    {
+        if (radio.ExtendedTransmit is not { } mod)
+            throw new CliError(
+                $"No transmit-range modification is documented for {radio.DisplayName}.", 1);
+
+        switch (action.ToLowerInvariant())
+        {
+            case "status":
+                var (on, when) = ExtendedTxStore.Get(radio.Model);
+                Console.WriteLine(on
+                    ? $"{radio.Model}: {mod.Name} — declared {when}\n" +
+                      $"  transmit bands: {radio.Codec.Capabilities.BandSummary(mod.TxBands)}"
+                    : $"{radio.Model}: no modification declared; transmit bands are " +
+                      $"{radio.Codec.Capabilities.TxBandSummary}");
+                return 0;
+
+            case "disable":
+                ExtendedTxStore.Disable(radio.Model);
+                Console.WriteLine($"{radio.Model}: modification cleared; back to the stock transmit bands.");
+                return 0;
+
+            case "enable":
+                Console.WriteLine($"{radio.DisplayName}: {mod.Name}");
+                Console.WriteLine($"  {mod.Reference}");
+                Console.WriteLine();
+                Console.WriteLine($"  Transmit bands become {radio.Codec.Capabilities.BandSummary(mod.TxBands)}.");
+                Console.WriteLine(mod.Caveat);
+                Console.WriteLine();
+                Console.WriteLine("Declare this only if the modification has actually been performed on the");
+                Console.WriteLine("radio you are programming. It is not a setting plugmatic can apply.");
+                Console.Write("Type exactly 'I HAVE MODIFIED THIS RADIO' to record it: ");
+                if (Console.ReadLine()?.Trim() != "I HAVE MODIFIED THIS RADIO")
+                {
+                    Console.WriteLine("Not recorded; the stock transmit bands still apply.");
+                    return 1;
+                }
+                ExtendedTxStore.Enable(radio.Model, DateTime.UtcNow);
+                Console.WriteLine($"Recorded for {radio.Model}.");
+                return 0;
+
+            default:
+                throw new CliError(
+                    "Usage: plugmatic config extended-tx enable|disable|status --radio <model>", 1);
+        }
     }
 
     private static int RunGmrs(string action)

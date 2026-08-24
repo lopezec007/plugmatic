@@ -120,6 +120,43 @@ public sealed class AnalogChannel : Channel
     public AdmitCriterion Admit { get; set; } = AdmitCriterion.Always;
 }
 
+/// <summary>
+/// A D-Star (DV) channel. Digital voice, but nothing like DMR: there is no colour code, no
+/// timeslot and no talkgroup. A D-Star channel is addressed by *callsign*, and the three
+/// callsign fields are what make it work.
+///
+/// The radio sends <see cref="UrCall"/> as the destination — `CQCQCQ` for an ordinary call —
+/// and keys the repeater named by <see cref="Rpt1Call"/>. Both are eight characters: a
+/// callsign left-aligned in the first seven, and a **module letter in the eighth** which
+/// selects the repeater's band (C on 2 m, B on 70 cm, A on 23 cm). `Rpt2Call` is the same
+/// callsign with `G` in the eighth position, which routes the call out through the repeater's
+/// gateway to the network; without it the contact stays local to that one machine.
+///
+/// The module letter is not decoration. `W0QEY  B` and `W0QEY  C` are different repeaters on
+/// different bands, and a channel carrying the wrong one keys nothing at all — which is why
+/// <see cref="Repeater.DStarModule"/> derives it from the output frequency rather than
+/// letting a caller pass a letter in. [thd75a-format.md §6]
+/// </summary>
+public sealed class DStarChannel : Channel
+{
+    /// <summary>Destination callsign; `CQCQCQ` for a normal call.</summary>
+    public string UrCall { get; set; } = "CQCQCQ";
+    /// <summary>Repeater callsign + module letter, or `DIRECT` for simplex.</summary>
+    public string Rpt1Call { get; set; } = "DIRECT";
+    /// <summary>Gateway callsign (repeater callsign + `G`), or `DIRECT` for simplex.</summary>
+    public string Rpt2Call { get; set; } = "DIRECT";
+
+    /// <summary>Simplex DV, which is what `DIRECT` in both repeater fields means.</summary>
+    public bool IsDirect => Rpt1Call is "DIRECT" && Rpt2Call is "DIRECT";
+
+    /// <summary>
+    /// The eight-character wire form: callsign in the first seven, module letter eighth.
+    /// `DIRECT` is a literal the radio understands and is passed through unpadded.
+    /// </summary>
+    public static string Address(string callsign, char module) =>
+        callsign.Length > 7 ? callsign[..7] + module : callsign.PadRight(7) + module;
+}
+
 public sealed class DigitalChannel : Channel
 {
     public int ColorCode { get; set; }                // 0-15

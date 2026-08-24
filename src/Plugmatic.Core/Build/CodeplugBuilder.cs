@@ -157,7 +157,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
 
         // ---- Ham analog ----
         if (profile.AnalogHam)
-            foreach (var r in ordered.Where(r => r.Service == RepeaterService.Ham && r.Mode != RepeaterMode.Dmr && UsableInput(r)))
+            foreach (var r in ordered.Where(r => r.Service == RepeaterService.Ham && r.HasFm && UsableInput(r)))
             {
                 if (!RepeaterRoom()) break;
                 var ch = new AnalogChannel
@@ -173,12 +173,12 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 };
                 plug.Channels.Add(ch);
                 sourceOf[ch.Name] = r.Callsign;
-                ZoneFor(zones, profile, r, digital: false).ChannelNames.Add(ch.Name);
+                ZoneFor(zones, profile, r, "Analog").ChannelNames.Add(ch.Name);
             }
 
         // ---- Ham DMR: one channel per (repeater x talkgroup) ----
         if (profile.DigitalHam && caps.SupportsDigital)
-            foreach (var r in ordered.Where(r => r.Service == RepeaterService.Ham && r.Mode != RepeaterMode.Fm && UsableInput(r)))
+            foreach (var r in ordered.Where(r => r.Service == RepeaterService.Ham && r.HasDmr && UsableInput(r)))
             {
                 var slots = TalkgroupsFor(r, profile);
                 foreach (var (tg, slot) in slots)
@@ -200,9 +200,51 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     };
                     plug.Channels.Add(ch);
                     sourceOf[ch.Name] = r.Callsign;
-                    ZoneFor(zones, profile, r, digital: true).ChannelNames.Add(ch.Name);
+                    ZoneFor(zones, profile, r, "DMR").ChannelNames.Add(ch.Name);
                 }
             }
+
+        // ---- Ham D-Star: one channel per repeater ----
+        // Unlike DMR there is no talkgroup dimension to multiply out — a D-Star repeater is
+        // one channel, calling CQ through the gateway.
+        if (profile.DStarHam && caps.SupportsDStar)
+        {
+            int noModule = 0;
+            foreach (var r in ordered.Where(r => r.Service == RepeaterService.Ham && r.HasDStar && UsableInput(r)))
+            {
+                if (!RepeaterRoom()) break;
+                // The module letter comes from the band, and a repeater outside the bands
+                // D-Star assigns letters to cannot be addressed at all. Skipping beats
+                // guessing: a channel with the wrong letter keys nothing and looks correct.
+                if (r.DStarModule is not { } module) { noModule++; continue; }
+                if (string.IsNullOrWhiteSpace(r.Callsign) || r.Callsign == "?")
+                {
+                    notes.Add($"D-Star repeater on {r.Output} has no callsign in the provider " +
+                              "data; skipped (a D-Star channel is addressed by callsign).");
+                    continue;
+                }
+                var ch = new DStarChannel
+                {
+                    Name = DStarName(profile, r, module, names, caps.MaxNameLength),
+                    RxFrequency = r.Output,
+                    TxFrequency = r.Input,
+                    Power = caps.NearestPower(PowerLevel.High),
+                    UrCall = "CQCQCQ",
+                    Rpt1Call = DStarChannel.Address(r.Callsign, module),
+                    Rpt2Call = DStarChannel.Address(r.Callsign, 'G'),
+                };
+                plug.Channels.Add(ch);
+                sourceOf[ch.Name] = r.Callsign;
+                ZoneFor(zones, profile, r, "DV").ChannelNames.Add(ch.Name);
+            }
+            int made = plug.Channels.OfType<DStarChannel>().Count();
+            if (made > 0 || noModule > 0)
+                notes.Add($"D-Star: {made} channel(s), each calling CQCQCQ through the repeater's " +
+                          $"gateway." + (noModule > 0
+                              ? $" {noModule} skipped — outside the 2 m / 70 cm / 23 cm bands D-Star " +
+                                "gives a module letter to."
+                              : ""));
+        }
 
         // ---- ham calling frequencies (§6.3.7) ----
         // The frequencies you call on when there is no repeater. Every radio gets the ones it
@@ -245,20 +287,31 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         if (profile.Gmrs)
         {
             var gmrsZone = GetZone(zones, "GMRS", caps.MaxNameLength);
+
+            // Transmitting on GMRS needs two separate things to be true: the operator has
+            // acknowledged the licence, and the radio can actually reach 462/467 MHz. Until
+            // the TH-D75A every radio here covered those frequencies, so the second condition
+            // was invisible; that radio transmits on 144/222/430 only and receives far wider,
+            // which makes GMRS a listening band on it and nothing else. Receive-only channels
+            // are worth generating — you can hear the traffic — but claiming transmit on a
+            // band the radio has no transmitter for produces a plug the validator rejects.
+            bool gmrsInBand = caps.InBand(Frequency.FromMHz(462.5625m))
+                           && caps.InBand(Frequency.FromMHz(467.5625m));
+            var gmrsPermit = gmrs.TxEnabled && gmrsInBand ? TxPermit.Allowed : TxPermit.Inhibited;
             foreach (var (num, mhz) in Gmrs462Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
-                    gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
+                    gmrsPermit,
                     // 5 W ERP class, and 12.5 kHz: the 462 interstitials are narrowband
                     // channels under Part 95E, unlike the 20 kHz main channels below.
                     caps.NearestPower(PowerLevel.Medium), wide: false, caps.MaxNameLength,
                     userSignatures, userFrequencies, notes);
             foreach (var (num, mhz) in Gmrs467Interstitial)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
-                    gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
+                    gmrsPermit,
                     caps.PowerNearestWatts(Gmrs467Watts), wide: false, caps.MaxNameLength, userSignatures, userFrequencies, notes);   // narrow 12.5 kHz
             foreach (var (num, mhz) in GmrsMain)
                 AddGmrs(plug, gmrsZone, names, $"GMRS {num}", mhz, mhz,
-                    gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
+                    gmrsPermit,
                     caps.NearestPower(PowerLevel.High), wide: true, caps.MaxNameLength, userSignatures, userFrequencies, notes);       // 50 W class -> radio max
 
             var gmrsRepeaters = ordered.Where(r => r.Service == RepeaterService.Gmrs).ToList();
@@ -289,7 +342,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     Name = Unique($"GMRS R{main.Num} {r.Callsign}".TrimEnd(), names, caps.MaxNameLength, r),
                     RxFrequency = r.Output,
                     TxFrequency = r.Output + 5_000_000,        // +5.000 MHz repeater input [spec §6.3.3]
-                    TxPermit = gmrs.TxEnabled ? TxPermit.Allowed : TxPermit.Inhibited,
+                    TxPermit = gmrsPermit,
                     Power = caps.NearestPower(PowerLevel.High),
                     WideBandwidth = true,
                     TxTone = r.UplinkTone,
@@ -299,8 +352,22 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 plug.Channels.Add(ch);
                 gmrsZone.ChannelNames.Add(ch.Name);
             }
-            if (!gmrs.TxEnabled)
+            if (!gmrsInBand)
+                notes.Add($"GMRS channels are RX-only: {caps.Model} transmits on " +
+                          $"{caps.TxBandSummary} and 462/467 MHz is outside that. It receives " +
+                          "them, so the channels are still worth having.");
+            else if (!gmrs.TxEnabled)
                 notes.Add("GMRS channels are RX-only (enable with: plugmatic config gmrs-tx enable).");
+            else if (!caps.PowerIsPerChannel)
+                // The one case where plugmatic cannot keep the 0.5 W class limit for the
+                // operator, so it has to say so instead of quietly not doing it. Phrased as an
+                // instruction rather than a caveat because there is an action to take.
+                notes.Add(
+                    $"WARNING: {caps.Model} sets transmit power per *band*, not per channel, so " +
+                    "plugmatic cannot cap GMRS 8-14 (467 MHz) at the 0.5 W they are rated for. " +
+                    "Set the band to L (0.5 W) or EL (0.05 W) by hand before transmitting on " +
+                    "those channels — H is 5 W and M is 2 W. GMRS 1-7 and 15-22 are a 5 W class " +
+                    "and any step is within it.");
             else
                 notes.Add($"GMRS 8-14 (467 MHz, rated {Gmrs467Watts} W) transmit at this radio's " +
                           $"closest step: {caps.PowerNearestWatts(Gmrs467Watts)}.");
@@ -709,12 +776,17 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
     private static SelectiveCall RxToneFor(BuildProfile profile, Repeater r) =>
         profile.RxTone == RxTonePolicy.Downlink ? r.DownlinkTone : SelectiveCall.None;
 
-    private Zone ZoneFor(Dictionary<string, Zone> zones, BuildProfile profile, Repeater r, bool digital)
+    /// <summary>
+    /// The zone a repeater channel belongs in. `networkZone` is the bucket the "by-network"
+    /// strategy uses — "Analog", "DMR" or "DV" — and is ignored by the other strategies,
+    /// which group by place or by machine and deliberately keep a repeater's modes together.
+    /// </summary>
+    private Zone ZoneFor(Dictionary<string, Zone> zones, BuildProfile profile, Repeater r, string networkZone)
     {
         var key = profile.ZoneStrategy switch
         {
             "by-repeater" => Fit(r.Callsign, caps.MaxNameLength),
-            "by-network" => digital ? "DMR" : "Analog",
+            "by-network" => networkZone,
             // One zone per place, holding both its analog and its DMR channels. Splitting
             // them produced two entries per town in the zone selector — "Estes Park" and
             // "Estes Park DMR" — with the pair separated by the whole alphabet.
@@ -862,6 +934,19 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             _ => Unique($"{r.Callsign} {tg}", taken, nameWidth, r),   // Callsign (default)
         };
     }
+
+    /// <summary>
+    /// A D-Star channel's name. The module letter earns its place here: a repeater with both
+    /// a 2 m and a 70 cm port is two channels with one callsign, and "W0QEY B" / "W0QEY C" is
+    /// how the D-Star world writes that distinction everywhere else.
+    /// </summary>
+    private static string DStarName(BuildProfile profile, Repeater r, char module,
+                                    HashSet<string> taken, int nameWidth) =>
+        profile.NameStyle switch
+        {
+            ChannelNameStyle.Frequency => Unique($"{KhzFrag(r)} DV", taken, nameWidth, r),
+            _ => Unique($"{r.Callsign} {module}", taken, nameWidth, r),
+        };
 
     /// <summary>Reserve a unique name within the radio's field width: as-is, then with the
     /// kHz fragment, then ~n.</summary>

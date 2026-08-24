@@ -15,8 +15,14 @@ factory CPS, no external tools). License: 0BSD.
 | `d878uv` | AnyTone AT-D878UV | yes | yes |
 | `uv5r` | Baofeng UV-5RA | yes | yes |
 | `ha1g` | Retevis Ailunce HA1G | yes | yes |
+| `thd75a` | Kenwood TH-D75A | yes | not yet |
 
 Note the HA1G's amateur transmit unlock, below — it is not part of the codeplug.
+
+The TH-D75A reads, decodes and builds; writing is held back until its upload protocol has
+been captured rather than guessed. It is also the first radio here with **D-Star** and no
+DMR, the first tri-band one, and the first whose transmit power is not part of a memory
+channel — see below.
 
 ## Install
 
@@ -81,6 +87,36 @@ baud and control-line combinations with the *correct* handshake among them the w
 The radio answered on the first attempt once the volume was turned up.
 
 If a UV-5R stays silent, check the volume before you check anything else.
+
+## Kenwood TH-D75A: power is a key, not a codeplug field
+
+Every other radio here stores transmit power per memory channel, so plugmatic can cap the
+467 MHz GMRS interstitials at the step nearest their 0.5 W class. The TH-D75A stores power
+**per band** — it is the PWR key — and no codeplug can set it. plugmatic says so after a
+write instead of implying a cap it cannot enforce.
+
+A stock TH-D75A also transmits only on 144-148, 222-225 and 430-450 MHz while receiving from
+0.1 MHz up, so its **GMRS** channels are generated receive-only: it hears them and cannot key
+them. (NOAA is receive-only on every radio regardless, under I4.)
+
+### If you have done the extended-transmit (MARS/CAP) mod
+
+Removing resistor `R2` opens transmit to 136-174, 216-235 and 410-470 MHz, which brings GMRS
+into range: <https://www.worldwidedx.com/threads/kenwood-th-d74-th-d75-extended-transmit-mod.221843/>
+
+That is a change to *your* radio, not to the model, so plugmatic does not assume it. Declare it
+for your unit and it is applied on top of the stock capabilities:
+
+```sh
+plugmatic config extended-tx enable  --radio thd75a   # asks you to confirm you actually did it
+plugmatic config extended-tx status  --radio thd75a
+plugmatic config extended-tx disable --radio thd75a
+```
+
+With it declared, GMRS channels are generated transmit-enabled (still subject to
+`config gmrs-tx`), and every build prints the reminder that **GMRS power is yours to set**:
+FRS 8-14 are rated 0.5 W, this radio's power is per band, so put the band on L or EL by hand
+before transmitting on those.
 
 ## Ailunce HA1G: amateur transmit is a boot key sequence
 

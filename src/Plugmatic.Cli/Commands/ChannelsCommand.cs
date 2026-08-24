@@ -127,7 +127,7 @@ public static class ChannelsCommand
             int failed = fileErrors.Count > 0 ? 1 : 0;
             foreach (var model in models)
             {
-                var caps = Common.Resolve(model).Codec.Capabilities;
+                var caps = Common.CapabilitiesFor(Common.Resolve(model));
                 var check = set.Validate(caps);
                 int builds = set.Buildable(caps).Count;
                 string summary = $"{builds} of {set.For(model).Count} channel(s)";

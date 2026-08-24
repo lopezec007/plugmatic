@@ -90,7 +90,7 @@ public sealed class RepeaterDirectory(ProviderFetcher fetcher)
         // BrandMeister static talkgroups for in-range DMR repeaters with IDs.
         // `is not null and not 0`: zero passes a null check but is not a DMR ID, and querying
         // it is a guaranteed-empty round trip to somebody else's free API on every fetch.
-        foreach (var r in inRange.Where(r => r.Mode != RepeaterMode.Fm && r.DmrId is not null and not 0))
+        foreach (var r in inRange.Where(r => r.HasDmr && r.DmrId is not null and not 0))
         {
             var tgs = await BrandMeister.StaticTalkgroupsAsync(fetcher, r.DmrId!.Value, brandMeisterKey, ct);
             foreach (var tg in tgs) if (!r.StaticTalkgroups.Contains(tg)) r.StaticTalkgroups.Add(tg);

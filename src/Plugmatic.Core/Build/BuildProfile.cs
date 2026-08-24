@@ -54,6 +54,12 @@ public sealed class BuildProfile
     public string ZoneStrategy { get; set; } = "by-town";
     public bool AnalogHam { get; set; } = true;
     public bool DigitalHam { get; set; } = true;
+    /// <summary>
+    /// D-Star repeaters, one channel each. Independent of <see cref="DigitalHam"/>, which is
+    /// DMR: the two modes share no hardware and almost no radios do both, so a profile that
+    /// wants one rarely wants the other. Radios without D-Star ignore this.
+    /// </summary>
+    public bool DStarHam { get; set; } = true;
     public bool Gmrs { get; set; } = true;
     public bool Noaa { get; set; } = true;
     /// <summary>

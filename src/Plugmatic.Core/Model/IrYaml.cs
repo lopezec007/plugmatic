@@ -84,6 +84,10 @@ public static class IrYaml
         public string? TxContactName { get; set; }
         public string? RxGroupListName { get; set; }
         public AdmitCriterion? Admit { get; set; }
+        // D-Star
+        public string? UrCall { get; set; }
+        public string? Rpt1Call { get; set; }
+        public string? Rpt2Call { get; set; }
 
         public static YamlChannel From(Channel ch)
         {
@@ -107,6 +111,18 @@ public static class IrYaml
                     y.TxContactName = d.TxContactName; y.RxGroupListName = d.RxGroupListName;
                     y.Admit = d.Admit;
                     break;
+                case DStarChannel dv:
+                    y.Kind = "dstar";
+                    y.UrCall = dv.UrCall; y.Rpt1Call = dv.Rpt1Call; y.Rpt2Call = dv.Rpt2Call;
+                    break;
+                default:
+                    // The kind discriminator defaults to "analog", so a channel type that is
+                    // not handled here does not fail — it round-trips as an analog channel
+                    // with its distinguishing fields silently gone. That is exactly how a
+                    // D-Star channel lost its three callsigns before this case existed.
+                    throw new FormatException(
+                        $"Channel '{ch.Name}' is a {ch.GetType().Name}, which this serializer has " +
+                        "no discriminator for. Add one rather than letting it default to analog.");
             }
             return y;
         }
@@ -122,6 +138,12 @@ public static class IrYaml
                     TxContactName = TxContactName,
                     RxGroupListName = RxGroupListName,
                     Admit = Admit ?? AdmitCriterion.ToneOrColorCode,
+                },
+                "dstar" => new DStarChannel
+                {
+                    UrCall = UrCall ?? "CQCQCQ",
+                    Rpt1Call = Rpt1Call ?? "DIRECT",
+                    Rpt2Call = Rpt2Call ?? "DIRECT",
                 },
                 "analog" => new AnalogChannel
                 {

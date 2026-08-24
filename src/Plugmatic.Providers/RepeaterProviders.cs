@@ -148,8 +148,16 @@ public static class RepeaterBook
             if (double.TryParse(s("Long"), NumberStyles.Float, CultureInfo.InvariantCulture, out var lon)) rep.Lon = lon;
 
             bool dmr = s("DMR") is "Yes" or "1";
-            bool fm = s("FM Analog") is "Yes" or "1" || !dmr;
-            rep.Mode = dmr && fm ? RepeaterMode.FmAndDmr : dmr ? RepeaterMode.Dmr : RepeaterMode.Fm;
+            // RepeaterBook carries D-Star as its own column, alongside "D-Star Service" —
+            // "DV" on every D-Star row in the Colorado export. Only DV is claimed here: DD is
+            // 128 kbit data on 23 cm and is not a voice channel any radio here programs.
+            bool dstar = s("D-Star") is "Yes" or "1"
+                         && !string.Equals(s("D-Star Service"), "DD", StringComparison.OrdinalIgnoreCase);
+            // "FM Analog" is only trustworthy as a positive. A row that claims no digital mode
+            // at all is FM by default, which is how the vast majority of the export reads.
+            bool fm = s("FM Analog") is "Yes" or "1" || (!dmr && !dstar);
+            rep.Mode = (fm ? RepeaterMode.Fm : 0) | (dmr ? RepeaterMode.Dmr : 0)
+                     | (dstar ? RepeaterMode.DStar : 0);
             if (dmr && int.TryParse(s("DMR Color Code"), out var cc)) rep.ColorCode = cc;
             if (dmr && uint.TryParse(s("DMR ID"), out var did)) rep.DmrId = did;
 
@@ -307,7 +315,8 @@ public static class RepeaterMerge
             }
             match.ColorCode ??= extra.ColorCode;
             match.DmrId ??= extra.DmrId;
-            if (match.Mode == RepeaterMode.Fm && extra.Mode != RepeaterMode.Fm) match.Mode = RepeaterMode.FmAndDmr;
+            // Modes are a set, so a second source adds what it knows rather than replacing.
+            match.Mode |= extra.Mode;
             if (match.Lat == 0) { match.Lat = extra.Lat; match.Lon = extra.Lon; }
             match.City ??= extra.City;
             foreach (var s in extra.Sources) if (!match.Sources.Contains(s)) match.Sources.Add(s);

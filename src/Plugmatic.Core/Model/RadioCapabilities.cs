@@ -8,6 +8,31 @@ public sealed record BandRange(Frequency Lower, Frequency Upper)
 /// <summary>One of a radio's transmit power steps and its nominal output in watts.</summary>
 public sealed record TxPowerStep(PowerLevel Level, decimal Watts);
 
+/// <summary>
+/// A transmit-range modification that exists on **one operator's unit**, not on the model.
+///
+/// Kept separate from <see cref="RadioCapabilities.TxBands"/> for a reason worth stating: the
+/// declared bands are what a radio does as it left the factory, they are what a generated plug
+/// is judged against, and they are checked by the conformance suite. A modified unit is a
+/// per-unit fact the operator asserts, exactly like the GMRS licence acknowledgment — so it is
+/// stored in that operator's config, applied on top of the model's capabilities at build time,
+/// and never written into the model's own claim. A stock TH-D75A must not inherit somebody
+/// else's soldering.
+/// </summary>
+/// <param name="Name">Short name, e.g. "extended transmit (MARS/CAP)".</param>
+/// <param name="TxBands">What the modified unit transmits on. Replaces, not widens.</param>
+/// <param name="Reference">Where the procedure is documented.</param>
+/// <param name="Caveat">
+/// What the operator takes on by enabling it, printed whenever it is in force. Not boilerplate:
+/// on a radio that cannot set power per channel, this is the only place the 0.5 W GMRS
+/// interstitial limit gets said at all.
+/// </param>
+public sealed record ExtendedTransmit(
+    string Name,
+    IReadOnlyList<BandRange> TxBands,
+    string Reference,
+    string Caveat);
+
 /// <summary>Per-radio limits consumed by the builder and validator. [spec §6.4]</summary>
 public sealed record RadioCapabilities(
     string Model,
@@ -50,6 +75,30 @@ public sealed record RadioCapabilities(
     /// produce a plug it cannot represent.
     /// </summary>
     public bool SupportsDigital { get; init; } = true;
+
+    /// <summary>
+    /// False on radios with no D-Star. Separate from <see cref="SupportsDigital"/>, which
+    /// means DMR here: the two digital modes share nothing at all — DMR channels carry a
+    /// colour code, a timeslot and a talkgroup, D-Star channels carry three callsigns — and a
+    /// radio commonly has one and not the other. The TH-D75A does D-Star and no DMR; every
+    /// other radio in this project is the other way round.
+    /// </summary>
+    public bool SupportsDStar { get; init; }
+
+    /// <summary>
+    /// True where the radio stores transmit power **per memory channel**. False on the
+    /// TH-D75A, whose power is a per-band setting reached with the PWR key and is not part of
+    /// a memory record at all — the 40-byte record is fully accounted for without it, the
+    /// radio's own `ME`/`FO` reports have no such field, and `PC <band>` reports it per band.
+    ///
+    /// This matters beyond the codec. <see cref="PowerSteps"/> exists so a *channel* can be
+    /// given a power, and the D9 rule capping the 467 MHz GMRS interstitials at their 0.5 W
+    /// class is enforced by choosing a step per channel. On a radio where power is not part of
+    /// a channel, that cap cannot be programmed — the operator sets power with a key, and no
+    /// codeplug can constrain it. Say so out loud rather than letting a validator pass imply a
+    /// guarantee the format cannot provide. [thd75a-format.md §4.3, docs/deviations.md]
+    /// </summary>
+    public bool PowerIsPerChannel { get; init; } = true;
 
     /// <summary>
     /// The transmit power steps this radio actually has, with their nominal output.

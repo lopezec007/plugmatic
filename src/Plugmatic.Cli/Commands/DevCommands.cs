@@ -496,8 +496,8 @@ public static class DevCommands
             var ir = radio.Codec.Decode(bytes);
             Console.WriteLine($"channels:    {ir.Channels.Count}");
             foreach (var (ch, i) in ir.Channels.Take(20).Select((c, i) => (c, i)))
-                Console.WriteLine($"  {i + 1,4}  {ch.Name,-16} rx {ch.RxFrequency}  tx {ch.TxFrequency}  " +
-                                  $"{(ch is DigitalChannel d ? $"DMR cc{d.ColorCode} {d.TimeSlot}" : "FM")}" +
+                Console.WriteLine($"  {ChannelNumber(ch, i),4}  {ch.Name,-16} rx {ch.RxFrequency}  " +
+                                  $"tx {ch.TxFrequency}  {ModeText(ch)}" +
                                   $"{(ch.TxPermit == TxPermit.Inhibited ? " RX-only" : "")}");
             if (ir.Channels.Count > 20) Console.WriteLine($"  ... {ir.Channels.Count - 20} more");
             Console.WriteLine($"zones:       {ir.Zones.Count}  ({string.Join(", ", ir.Zones.Select(z => z.Name).Take(10))})");
@@ -510,6 +510,35 @@ public static class DevCommands
         });
         return cmd;
     }
+
+    /// <summary>
+    /// How the *radio* numbers this channel, not where it sits in our list.
+    ///
+    /// These two differ the moment a codeplug has gaps in it, and the difference is expensive:
+    /// this string is what somebody reads before walking to the bench to look at a channel.
+    /// A previous bench card asked for "channel 45" and "channel 101" on a UV-5R and was wrong
+    /// on both, because the number came from a list position rendered as `i + 1` while that
+    /// radio numbers its memories from zero. `MemoryIndex` is the radio's own number where the
+    /// codec knows it; the fallback is only for radios that allocate by table rather than by
+    /// position. [references/anchors.md]
+    /// </summary>
+    private static string ChannelNumber(Channel ch, int listPosition) =>
+        ch.MemoryIndex?.ToString() ?? (listPosition + 1).ToString();
+
+    /// <summary>
+    /// What kind of channel this is, in the radio's own vocabulary. Everything that was not
+    /// DMR used to print as "FM", which quietly mislabelled every AM, SSB and CW memory in a
+    /// general-coverage radio's image — and would have called a D-Star channel FM too.
+    /// </summary>
+    private static string ModeText(Channel ch) => ch switch
+    {
+        DigitalChannel d => $"DMR cc{d.ColorCode} {d.TimeSlot}",
+        DStarChannel dv => $"DV {dv.Rpt1Call}",
+        AnalogChannel a => a.Mode == EmissionMode.Fm
+            ? (a.WideBandwidth ? "FM" : "NFM")
+            : a.Mode.ToString().ToUpperInvariant(),
+        _ => "?",
+    };
 
     // ---------------------------------------------------------------- diffbin
 

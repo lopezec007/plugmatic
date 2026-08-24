@@ -90,6 +90,27 @@ public static class CodeplugValidator
             // "#N" is a dangling raw index preserved from a decoded image, not a reference.
             if (ch.ScanListName is { } sl && !scanListNames.Contains(sl) && !IsRawScanListRef(sl))
                 Err($"channel '{ch.Name}': unknown scan list '{sl}'");
+            if (ch is DStarChannel dv)
+            {
+                if (!caps.SupportsDStar)
+                    Err($"channel '{ch.Name}': D-Star, and {caps.Model} has no D-Star");
+                foreach (var (field, value) in
+                         new[] { ("UR", dv.UrCall), ("RPT1", dv.Rpt1Call), ("RPT2", dv.Rpt2Call) })
+                {
+                    if (string.IsNullOrWhiteSpace(value))
+                        Err($"channel '{ch.Name}': D-Star {field} callsign is empty");
+                    else if (value.Length > 8)
+                        Err($"channel '{ch.Name}': D-Star {field} callsign '{value}' exceeds 8 characters");
+                    else if (!value.All(c => c is >= ' ' and <= '~'))
+                        Err($"channel '{ch.Name}': D-Star {field} callsign '{value}' contains non-ASCII characters");
+                }
+                // A repeater channel needs both halves or neither. One `DIRECT` beside a real
+                // repeater callsign is the shape of a half-filled record, and it fails on the
+                // air rather than in the radio: the call keys the repeater and goes nowhere.
+                if (dv.Rpt1Call is "DIRECT" ^ dv.Rpt2Call is "DIRECT")
+                    Err($"channel '{ch.Name}': D-Star RPT1 '{dv.Rpt1Call}' and RPT2 '{dv.Rpt2Call}' — " +
+                        "either both are DIRECT (simplex) or both name the repeater");
+            }
             if (ch is DigitalChannel d)
             {
                 if (d.TxContactName is { } tc && !contactNames.Contains(tc))
@@ -165,9 +186,22 @@ public static class CodeplugValidator
     (
         c.RxFrequency.Hz,
         c.TxFrequency.Hz,
-        c is AnalogChannel a ? $"analog/{a.Mode}" : "digital",
-        c is DigitalChannel d ? $"{d.TxContactName}/{d.TimeSlot}"
-            : c is AnalogChannel an ? an.TxTone.ToString() : ""
+        c switch
+        {
+            AnalogChannel a => $"analog/{a.Mode}",
+            DStarChannel => "dstar",
+            _ => "digital",
+        },
+        c switch
+        {
+            DigitalChannel d => $"{d.TxContactName}/{d.TimeSlot}",
+            AnalogChannel an => an.TxTone.ToString(),
+            // Two D-Star channels on one pair are the same channel only if they call the same
+            // place through the same repeater — a gateway channel and a local-only one on the
+            // same repeater are different things and both are worth having.
+            DStarChannel dv => $"{dv.UrCall}/{dv.Rpt1Call}/{dv.Rpt2Call}",
+            _ => "",
+        }
     );
 
     /// <summary>
@@ -183,8 +217,15 @@ public static class CodeplugValidator
         // D9 (revised 2026-08-22): the 467 interstitials may transmit, but never above the
         // step closest to the 0.5 W they are rated for. The operator can enable transmit; the
         // operator cannot end up transmitting on FRS at the radio's maximum by accident.
+        //
+        // On a radio that keeps power per band rather than per channel there is nothing to
+        // check: the channel carries no power, so asserting one here would be checking a field
+        // the encoder is about to discard, and a green validator would imply a cap the format
+        // cannot enforce. The honest handling is the radio's `PostWriteNote`, which tells the
+        // operator the cap is theirs to keep. [thd75a-format.md §4.3]
         if (Gmrs467InterstitialsHz.Contains(ch.RxFrequency.Hz)
             && ch.TxPermit != TxPermit.Inhibited
+            && caps.PowerIsPerChannel
             && ch.Power != caps.PowerNearestWatts(Gmrs467Watts))
             yield return $"D9 violation: 467-interstitial channel '{ch.Name}' transmits at " +
                          $"{ch.Power}; these are rated {Gmrs467Watts} W, so this radio's " +
@@ -194,6 +235,7 @@ public static class CodeplugValidator
         // under it; this catches a hand-written channel asking for Turbo on GMRS 1-7.
         if (Gmrs462InterstitialsHz.Contains(ch.RxFrequency.Hz)
             && ch.TxPermit != TxPermit.Inhibited
+            && caps.PowerIsPerChannel
             && WattsOf(caps, ch.Power) > Gmrs462Watts)
             yield return $"D9 violation: 462-interstitial channel '{ch.Name}' transmits at " +
                          $"{ch.Power} (~{WattsOf(caps, ch.Power)} W); GMRS 1-7 are a " +

@@ -53,7 +53,8 @@ public static class BuildCommand
             var userChannels = skipUserChannels
                 ? Plugmatic.Core.Build.UserChannelSet.Empty
                 : ChannelsCommand.LoadAll(profile, channelFiles);
-            var userCheck = userChannels.Validate(def.Codec.Capabilities);
+            var caps = Common.CapabilitiesFor(def);
+            var userCheck = userChannels.Validate(caps);
             if (!userCheck.Ok)
                 throw new CliError(
                     $"{userCheck.Errors.Count} problem(s) with your channels on {def.Model}:\n  "
@@ -76,10 +77,11 @@ public static class BuildCommand
                 Console.WriteLine($"{repeaters.Count} repeaters in range.");
 
                 var (gmrsEnabled, ack) = GmrsPolicyStore.Get();
-                var builder = new CodeplugBuilder(def.Codec.Capabilities);   // settings read from config
+                Common.AnnounceExtendedTransmit(def);
+                var builder = new CodeplugBuilder(caps);   // settings read from config
                 var result = builder.Build(repeaters, profile, new GmrsPolicy(gmrsEnabled, ack), userChannels);
 
-                var errors = CodeplugValidator.Validate(result.Codeplug, def.Codec.Capabilities);
+                var errors = CodeplugValidator.Validate(result.Codeplug, caps);
                 if (errors.Count > 0)
                 {
                     Console.Error.WriteLine("Validation failed:\n  " + string.Join("\n  ", errors));
@@ -110,7 +112,7 @@ public static class BuildCommand
                     ["files"] = new System.Text.Json.Nodes.JsonArray(
                         [.. channelFiles.Select(f => System.Text.Json.Nodes.JsonValue.Create(f))]),
                     ["fromProfile"] = profile.ChannelsYaml is not null,
-                    ["count"] = userChannels.Buildable(def.Codec.Capabilities).Count,
+                    ["count"] = userChannels.Buildable(caps).Count,
                 };
 
                 var p = result.Codeplug;

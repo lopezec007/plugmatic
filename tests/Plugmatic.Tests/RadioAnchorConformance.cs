@@ -53,10 +53,12 @@ public class RadioAnchorConformance
     /// yet. Adding to this list must be a deliberate act, which is why it fails the test below
     /// if the gap is not recorded.
     ///
-    /// **Empty as of 2026-08-23.** Every tone table on every radio that writes to hardware is
-    /// now pinned to that radio's own display by at least two readings. Keep it that way: a
-    /// new radio arrives with every table unanchored, and the honest move is to add its gaps
-    /// here on the day it is registered rather than to leave the list looking clean.
+    /// **Empty as of 2026-08-24.** Every tone table on every radio that writes to hardware is
+    /// pinned to that radio's own display by at least two readings, and the TH-D75A's four
+    /// debts — CTCSS, DCS, the power step list and which CTCSS byte is transmit — were all
+    /// closed the day after they were opened. Keep it that way: a new radio arrives with every
+    /// table unanchored, and the honest move is to add its gaps here on the day it is
+    /// registered rather than to leave the list looking clean.
     /// </summary>
     private static readonly Dictionary<string, string> KnownAnchorDebts = new(StringComparer.Ordinal);
 

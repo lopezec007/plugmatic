@@ -59,6 +59,14 @@ public interface IRadioDefinition
     string? PostWriteNote => null;
 
     /// <summary>
+    /// A transmit-range modification this model is known to accept, or null where there is
+    /// none. Declaring it does **not** enable it: it describes what the modification does, so
+    /// an operator who has performed it can say so in config and plugmatic can apply it to
+    /// their unit alone. [see ExtendedTransmit]
+    /// </summary>
+    ExtendedTransmit? ExtendedTransmit => null;
+
+    /// <summary>
     /// Control-line state to set when the port is opened. The DM-32UV and the AnyTone want
     /// DTR asserted and RTS low; the HA1G wants **both** asserted and answers nothing
     /// otherwise. [each radio's protocol doc §1]
@@ -132,6 +140,22 @@ public interface IRadioCodec
     /// right. Empty until somebody has looked at the radio. [see HardwareAnchor]
     /// </summary>
     IReadOnlyList<HardwareAnchor> Anchors => [];
+    /// <summary>
+    /// False where <see cref="Encode"/> is deliberately not implemented, so the conformance
+    /// checks that round-trip an image know to stand down rather than fail on a
+    /// <c>throw</c> the author intended.
+    ///
+    /// Declared rather than discovered. Those checks currently skip whenever the machine has
+    /// no real image for the radio, which means a decode-only codec looks fine right up until
+    /// somebody reads one off the radio for the first time — and then seven conformance
+    /// failures arrive that say nothing about the codec. Catching the exception instead would
+    /// hide a genuinely broken encoder, which is the thing those checks exist to find.
+    ///
+    /// A radio setting this false must also block writing: an encoder that cannot produce
+    /// bytes has nothing to send. A conformance check enforces that pairing.
+    /// </summary>
+    bool CanEncode => true;
+
     byte[] Encode(Codeplug ir, ReadOnlyMemory<byte>? baseImage = null);
     Codeplug Decode(ReadOnlyMemory<byte> image);
     /// <summary>Masked comparison honoring the format doc's volatile-region list.</summary>
