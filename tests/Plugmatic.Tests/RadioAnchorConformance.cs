@@ -53,14 +53,24 @@ public class RadioAnchorConformance
     /// yet. Adding to this list must be a deliberate act, which is why it fails the test below
     /// if the gap is not recorded.
     ///
-    /// **Empty as of 2026-08-24.** Every tone table on every radio that writes to hardware is
-    /// pinned to that radio's own display by at least two readings, and the TH-D75A's four
-    /// debts — CTCSS, DCS, the power step list and which CTCSS byte is transmit — were all
-    /// closed the day after they were opened. Keep it that way: a new radio arrives with every
-    /// table unanchored, and the honest move is to add its gaps here on the day it is
-    /// registered rather than to leave the list looking clean.
+    /// Every tone table on every radio that writes to hardware is pinned to that radio's own
+    /// display by at least two readings. The TH-D75A's four original debts — CTCSS, DCS, the
+    /// power step list and which CTCSS byte is transmit — were all closed on 2026-08-24. One
+    /// narrower debt remains, opened the same day the write path landed.
     /// </summary>
-    private static readonly Dictionary<string, string> KnownAnchorDebts = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, string> KnownAnchorDebts = new(StringComparer.Ordinal)
+    {
+        ["thd75a/cross-tone"] =
+            "Three of the four cross-tone arrangements are unread. Index 3 (CTCSS out, a " +
+            "different CTCSS in) is anchored on memory 037 and also settles which byte is " +
+            "transmit; indices 0, 1 and 2 — the ones involving DCS in only one direction — come " +
+            "from the same four-entry table and were confirmed only by round-tripping a " +
+            "constructed record through an independent decoder. Index 0 is the one that matters: " +
+            "the builder generates it for any repeater with a DCS uplink and no downlink tone. " +
+            "Closed by: programming such a repeater and reading the tone screen — expect the DCS " +
+            "code under transmit/encode and nothing under receive/decode, and confirm the " +
+            "squelch opens on an untoned signal.",
+    };
 
     [Theory, MemberData(nameof(Radios))]
     public void A_radio_that_writes_to_hardware_has_anchors_or_a_recorded_debt(string model)

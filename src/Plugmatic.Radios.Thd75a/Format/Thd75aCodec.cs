@@ -9,23 +9,15 @@ public sealed class Thd75aFormatException(string message) : Exception(message);
 /// <summary>
 /// Kenwood TH-D75A codec, per docs/formats/thd75a-format.md.
 ///
-/// **Decode only.** <see cref="Encode"/> throws: the write protocol has never been captured,
-/// so an encoded image has nowhere to go, and a codec that can produce bytes nobody can check
-/// is a liability rather than a feature. `plugmatic build --radio thd75a` works — it needs only
-/// the capabilities below — and `plugmatic dev decode` reads a real image. [format §7]
+/// Encoding always works onto a **base image**, never from nothing: 14.2% of this image is
+/// never written by anything, most of the rest is settings the codec does not model, and even
+/// a channel record carries a tuning step that belongs to the operator. [format §5]
 /// </summary>
 public sealed class Thd75aCodec : IRadioCodec
 {
     public static readonly Thd75aCodec Instance = new();
 
     public int ImageSize => Layout.ImageSize;
-
-    /// <summary>
-    /// False: <see cref="Encode"/> throws. There is no captured write protocol to send an
-    /// encoded image to, so building one would produce bytes nobody could check against a
-    /// radio. See <see cref="Encode"/>.
-    /// </summary>
-    public bool CanEncode => false;
 
     /// <summary>
     /// Seven readings off this radio's display, taken 2026-08-24.
@@ -155,6 +147,17 @@ public sealed class Thd75aCodec : IRadioCodec
         // no room for it. The steps above are real and the radio has them; what no codeplug
         // can do is choose one for a particular channel.
         PowerIsPerChannel = false,
+
+        // ...and a memory cannot be marked receive-only either. Same evidence: no field in the
+        // 40-byte record, none in the radio's own `ME` report, and CHIRP's driver for this
+        // model offers no `off` duplex. On a stock radio I4 still holds by accident, because
+        // NOAA at 162 MHz is outside 144-148; on a unit with the extended-transmit
+        // modification it does not, and the operator is told. [format §4.8]
+        SupportsTransmitInhibit = false,
+
+        // A "zone" here is the radio's memory group, and membership is a per-channel index
+        // rather than a list, so members are always in memory order. [format §3.3]
+        ZoneMembersAreOrdered = false,
     };
 
     // ------------------------------------------------------------------ decode
@@ -189,7 +192,13 @@ public sealed class Thd75aCodec : IRadioCodec
             int group = flags[Layout.FlagsGroupOffset];
             if (group >= Layout.MaxGroups) continue;
             if (!zones.TryGetValue(group, out var zone))
-                zones[group] = zone = new Zone { Name = ReadName(span, Layout.GroupNameOffset(group)) };
+                zones[group] = zone = new Zone
+                {
+                    Name = ReadName(span, Layout.GroupNameOffset(group)),
+                    // Which of the radio's 30 groups this was. Kept so a re-encode puts the
+                    // zone back where it came from instead of renumbering every group.
+                    RawRecord = [(byte)group],
+                };
             zone.ChannelNames.Add(channel.Name);
         }
 
@@ -242,7 +251,12 @@ public sealed class Thd75aCodec : IRadioCodec
                     Layout.ModeCw => EmissionMode.Cw,
                     _ => EmissionMode.Fm,
                 },
-                WideBandwidth = mode != Layout.ModeNfm,
+                // Bandwidth is an FM notion. The radio has one modulation field with FM and
+                // NFM as separate entries, so "wide" is true for exactly one of its seven
+                // values — reporting a CW or SSB memory as 25 kHz wide would claim something
+                // about it that is not true, which is the same reason the builder leaves the
+                // flag off when it generates one.
+                WideBandwidth = mode == Layout.ModeFm,
             };
 
             // Tone mode is a set of bits, and both CTCSS bytes are populated on every record
@@ -263,10 +277,19 @@ public sealed class Thd75aCodec : IRadioCodec
             }
             else if ((flags & Layout.ToneCross) != 0)
             {
-                // The only mode where the two bytes are allowed to differ, and therefore the
-                // only one that can say which byte is transmit.
-                analog.TxTone = ToneCodec.DecodeCtcss(record[Layout.RecTxTone]);
-                analog.RxTone = ToneCodec.DecodeCtcss(record[Layout.RecRxTone]);
+                // Cross mode is the radio's escape hatch for anything asymmetric, and its
+                // index says which of the four arrangements applies. Reading both bytes as
+                // CTCSS regardless would turn "D073 out, nothing in" into a phantom tone pair.
+                var dcs = ToneCodec.DecodeDcs(record[Layout.RecDcs]);
+                var txTone = ToneCodec.DecodeCtcss(record[Layout.RecTxTone]);
+                var rxTone = ToneCodec.DecodeCtcss(record[Layout.RecRxTone]);
+                (analog.TxTone, analog.RxTone) = (record[Layout.RecCross] >> 4) switch
+                {
+                    Layout.CrossDcsToNone => (dcs, SelectiveCall.None),
+                    Layout.CrossToneToDcs => (txTone, dcs),
+                    Layout.CrossDcsToTone => (dcs, rxTone),
+                    _ => (txTone, rxTone),
+                };
             }
             else if ((flags & Layout.ToneSquelch) != 0)
             {
@@ -315,26 +338,300 @@ public sealed class Thd75aCodec : IRadioCodec
 
     // ------------------------------------------------------------------ encode
 
-    public byte[] Encode(Codeplug ir, ReadOnlyMemory<byte>? baseImage = null) =>
-        throw new Thd75aFormatException(
-            "Encoding for the TH-D75A is not implemented. The write side of this radio's " +
-            "protocol has never been captured, so there is nothing to send an encoded image " +
-            "to and no way to check one. Reading, decoding and `plugmatic build` all work. " +
-            "[thd75a-format.md §7]");
+    /// <summary>
+    /// Encode onto a base image, which is **required**: 14.2% of this image is never written
+    /// at all, most of the rest is settings the codec does not model, and even a channel record
+    /// carries a tuning step that belongs to the operator rather than to plugmatic. There is no
+    /// such thing as a TH-D75A image built from nothing. The hardware write path always has the
+    /// same-run pre-write read to hand (D7). [format §5]
+    /// </summary>
+    public byte[] Encode(Codeplug ir, ReadOnlyMemory<byte>? baseImage = null)
+    {
+        if (baseImage is not { } basis)
+            throw new Thd75aFormatException(
+                "TH-D75A encoding requires a base image: most of this radio's memory is settings " +
+                "the codec does not model and must carry forward, and 14.2% of it is never " +
+                "written by anything. [thd75a-format.md §5]");
+        if (basis.Length != Layout.ImageSize)
+            throw new Thd75aFormatException($"Base image must be {Layout.ImageSize} bytes, got {basis.Length}.");
+
+        var image = basis.ToArray();
+
+        // Zones become the radio's memory groups. A zone decoded from this radio remembers
+        // which group it was; a generated one takes the next free group in order.
+        var groupOf = AssignGroups(ir, out var groupNames);
+        foreach (var (group, name) in groupNames)
+            WriteName(image, Layout.GroupNameOffset(group), name);
+
+        // Slot assignment. `MemoryIndex` is honoured because this radio numbers memories by
+        // position on its own display, so a restore that compacted them would move every
+        // channel the operator knows. Anything without one takes the next free slot, and the
+        // assignment is done in one pass so IR order and slot order cannot disagree.
+        var placed = new Dictionary<int, Channel>();
+        foreach (var channel in ir.Channels.Where(c => c.MemoryIndex is >= 0 and < Layout.MaxChannels))
+            placed.TryAdd(channel.MemoryIndex!.Value, channel);
+        int next = 0;
+        foreach (var channel in ir.Channels.Where(c => !placed.ContainsValue(c)))
+        {
+            while (placed.ContainsKey(next)) next++;
+            if (next >= Layout.MaxChannels)
+                throw new Thd75aFormatException(
+                    $"{ir.Channels.Count} channels do not fit in {Layout.MaxChannels} memories.");
+            placed[next] = channel;
+        }
+
+        for (int i = 0; i < Layout.MaxChannels; i++)
+        {
+            if (placed.TryGetValue(i, out var channel))
+                WriteChannel(image, i, channel, groupOf.GetValueOrDefault(channel.Name, (byte)(i / 100)));
+            else
+                EraseChannel(image, i);
+        }
+
+        return image;
+    }
+
+    /// <summary>Zone -> group index, and the names to write for each.</summary>
+    private static Dictionary<string, byte> AssignGroups(Codeplug ir, out List<(int Group, string Name)> names)
+    {
+        var byChannel = new Dictionary<string, byte>(StringComparer.Ordinal);
+        names = [];
+        var taken = new HashSet<int>();
+
+        // Zones that came off this radio keep their own group number.
+        foreach (var zone in ir.Zones.Where(z => z.RawRecord is { Length: 1 }))
+            if (zone.RawRecord![0] < Layout.MaxGroups) taken.Add(zone.RawRecord[0]);
+
+        int next = 0;
+        foreach (var zone in ir.Zones)
+        {
+            int group;
+            if (zone.RawRecord is { Length: 1 } raw && raw[0] < Layout.MaxGroups)
+            {
+                group = raw[0];
+            }
+            else
+            {
+                while (taken.Contains(next)) next++;
+                if (next >= Layout.MaxGroups) break;      // the validator caps zones already
+                group = next;
+                taken.Add(group);
+            }
+            names.Add((group, zone.Name));
+            foreach (var member in zone.ChannelNames) byChannel[member] = (byte)group;
+        }
+        return byChannel;
+    }
+
+    private static void WriteChannel(byte[] image, int index, Channel channel, byte group)
+    {
+        ulong rxHz = channel.RxFrequency.Hz;
+        var record = new byte[Layout.ChannelRecordSize];
+
+        // A record decoded from this radio keeps its unmodelled bytes; a generated one starts
+        // from documented defaults rather than from erased flash. Inheriting 0xFF into a fresh
+        // record is the AnyTone bug that made generated channels start scanning.
+        if (channel.RawRecord is { Length: Layout.ChannelRecordSize } original)
+            original.CopyTo(record, 0);
+        else
+            record[Layout.RecSteps] = (byte)(Layout.TuningStepFor(rxHz) << 4 | Layout.TuningStepFor(rxHz));
+
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(Layout.RecRxFrequency), (uint)rxHz);
+
+        // The offset is stored as a magnitude with its direction in the flag byte, so a
+        // transmit frequency below the receive frequency is a "-" shift and not a negative.
+        ulong txHz = channel.TxFrequency.Hz == 0 ? rxHz : channel.TxFrequency.Hz;
+        byte duplex = (byte)(txHz == rxHz ? 0 : txHz > rxHz ? 1 : 2);
+        if (duplex != 0)
+        {
+            ulong offset = txHz > rxHz ? txHz - rxHz : rxHz - txHz;
+            BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(Layout.RecOffset), (uint)offset);
+        }
+        // On a simplex memory the offset field is inert, and the radio keeps whatever was last
+        // set there rather than clearing it — every GMRS simplex channel in this operator's
+        // image carries a dormant 5 MHz. Overwriting it with zero decoded identically and
+        // round-tripped cleanly, and would still have thrown away the shift the operator gets
+        // back the moment they switch that memory to duplex on the radio.
+
+        byte flags = duplex;
+        int mode;
+        if (channel is DStarChannel dv)
+        {
+            mode = Layout.ModeDv;
+            WriteCallsign(record, Layout.RecUrCall, dv.UrCall);
+            WriteCallsign(record, Layout.RecRpt1Call, dv.Rpt1Call);
+            WriteCallsign(record, Layout.RecRpt2Call, dv.Rpt2Call);
+        }
+        else
+        {
+            var analog = channel as AnalogChannel
+                ?? throw new Thd75aFormatException(
+                    $"Channel '{channel.Name}' is a {channel.GetType().Name}; the TH-D75A has no DMR.");
+            mode = analog.Mode switch
+            {
+                EmissionMode.Am => Layout.ModeAm,
+                EmissionMode.Lsb => Layout.ModeLsb,
+                EmissionMode.Usb => Layout.ModeUsb,
+                EmissionMode.Cw => Layout.ModeCw,
+                _ => analog.WideBandwidth ? Layout.ModeFm : Layout.ModeNfm,
+            };
+            flags |= EncodeTones(record, analog);
+
+            // A record that came from a D-Star channel and is now analog would otherwise keep
+            // the old callsigns; every analog memory on this radio carries these three.
+            if (channel.RawRecord is null || ReadCallsign(record, Layout.RecUrCall).Length == 0)
+            {
+                WriteCallsign(record, Layout.RecUrCall, "CQCQCQ");
+                WriteCallsign(record, Layout.RecRpt1Call, "DIRECT");
+                WriteCallsign(record, Layout.RecRpt2Call, "DIRECT");
+            }
+        }
+
+        record[Layout.RecMode] = (byte)(mode << 4 | Layout.ModeLowNibble(rxHz, mode == Layout.ModeNfm));
+        record[Layout.RecFlags] = flags;
+        record[Layout.RecCross] = (byte)((record[Layout.RecCross] & 0xF0) | Layout.CrossLowNibble);
+        record[Layout.ChannelRecordSize - 1] = 0x00;
+
+        record.CopyTo(image.AsSpan(Layout.ChannelOffset(index)));
+        WriteName(image, Layout.NameOffset(index), channel.Name);
+
+        var slot = image.AsSpan(Layout.MemoryFlagsOffset(index), Layout.MemoryFlagsSize);
+        slot[Layout.FlagsBandOffset] = Layout.BandFor(rxHz);
+        slot[1] = 0x00;
+        slot[Layout.FlagsGroupOffset] = group;
+        slot[3] = 0xFF;
+    }
 
     /// <summary>
-    /// Nothing is masked: five consecutive reads of this unit, taken back to back with the
-    /// radio idle, came back byte-identical.
+    /// The tone-mode bits, and the two CTCSS bytes plus the DCS byte that go with them.
     ///
-    /// That is a weaker statement than "nothing changes", and the gap is known rather than
-    /// hypothetical. Comparing against a read from 25 minutes earlier, with the radio in use
-    /// in between, moves 211 bytes in three places: the current VFO state, a status log
-    /// carrying the battery voltage, and a list of APRS stations heard on the air. Those move
-    /// when the radio is *used*, which is exactly why back-to-back reads do not see them.
+    /// Tone squelch sends the tone as well as gating on it, so "the same tone both ways" is
+    /// TSQL and "two different tones" is cross mode. A receive tone with no transmit tone has
+    /// no representation on this radio — the nearest thing is TSQL, which also transmits it,
+    /// and that is what is written rather than silently dropping the operator's receive tone.
+    /// [format §4.6]
+    /// </summary>
+    private static byte EncodeTones(byte[] record, AnalogChannel analog)
+    {
+        var tx = analog.TxTone;
+        var rx = analog.RxTone;
+
+        void Cross(int mode) =>
+            record[Layout.RecCross] = (byte)(mode << 4 | Layout.CrossLowNibble);
+        void Dcs(SelectiveCall call) =>
+            record[Layout.RecDcs] = (byte)(ToneCodec.EncodeDcs(call)
+                ?? throw new Thd75aFormatException(
+                    $"Channel '{analog.Name}': {call} is not a code this radio has" +
+                    (call.Inverted ? " (it has no inverted-polarity representation at all)." : ".")));
+
+        if (tx.Kind == ToneKind.Dcs && rx.Kind == ToneKind.Dcs)
+        {
+            if (tx != rx)
+                throw new Thd75aFormatException(
+                    $"Channel '{analog.Name}' asks for {tx} out and {rx} in. This radio has one " +
+                    "DCS byte, so two different codes are not representable.");
+            Dcs(tx);
+            return Layout.ToneDcs;
+        }
+
+        // Asymmetric arrangements all go through cross mode. The plain DCS bit applies both
+        // ways, so using it for a code that is only *sent* would silently gate the operator's
+        // receive on a code the repeater may never transmit — a channel that looks correct and
+        // sounds dead.
+        if (tx.Kind == ToneKind.Dcs && rx.Kind == ToneKind.None)
+        {
+            Dcs(tx);
+            Cross(Layout.CrossDcsToNone);
+            return Layout.ToneCross;
+        }
+        if (tx.Kind == ToneKind.Ctcss && rx.Kind == ToneKind.Dcs)
+        {
+            record[Layout.RecTxTone] = (byte)CtcssIndex(analog, tx);
+            Dcs(rx);
+            Cross(Layout.CrossToneToDcs);
+            return Layout.ToneCross;
+        }
+        if (tx.Kind == ToneKind.Dcs && rx.Kind == ToneKind.Ctcss)
+        {
+            Dcs(tx);
+            record[Layout.RecRxTone] = (byte)CtcssIndex(analog, rx);
+            Cross(Layout.CrossDcsToTone);
+            return Layout.ToneCross;
+        }
+        if (rx.Kind == ToneKind.Dcs)      // receive-only DCS: no cross entry for it
+        {
+            Dcs(rx);
+            return Layout.ToneDcs;
+        }
+
+        if (tx.Kind == ToneKind.Ctcss && rx.Kind == ToneKind.Ctcss && tx != rx)
+        {
+            record[Layout.RecTxTone] = (byte)CtcssIndex(analog, tx);
+            record[Layout.RecRxTone] = (byte)CtcssIndex(analog, rx);
+            Cross(Layout.CrossToneToTone);
+            return Layout.ToneCross;
+        }
+
+        if (rx.Kind == ToneKind.Ctcss)
+        {
+            int index = CtcssIndex(analog, rx);
+            record[Layout.RecTxTone] = (byte)index;
+            record[Layout.RecRxTone] = (byte)index;
+            return Layout.ToneSquelch;
+        }
+
+        if (tx.Kind == ToneKind.Ctcss)
+        {
+            record[Layout.RecTxTone] = (byte)CtcssIndex(analog, tx);
+            return Layout.ToneTx;
+        }
+
+        return 0;
+    }
+
+    private static int CtcssIndex(AnalogChannel analog, SelectiveCall call) =>
+        ToneCodec.EncodeCtcss(call)
+        ?? throw new Thd75aFormatException(
+            $"Channel '{analog.Name}': {call} Hz is not one of this radio's 50 CTCSS tones.");
+
+    /// <summary>Return a slot to the state every unused memory on this radio is in.</summary>
+    private static void EraseChannel(byte[] image, int index)
+    {
+        image.AsSpan(Layout.ChannelOffset(index), Layout.ChannelRecordSize).Fill(Layout.ErasedRecordByte);
+        image.AsSpan(Layout.NameOffset(index), Layout.NameLength).Fill(Layout.ErasedNameByte);
+        // The group survives an erase on this radio, so only the band byte is cleared.
+        image[Layout.MemoryFlagsOffset(index) + Layout.FlagsBandOffset] = Layout.BandEmpty;
+    }
+
+    private static void WriteName(byte[] image, int offset, string name)
+    {
+        var field = image.AsSpan(offset, Layout.NameLength);
+        field.Clear();
+        var bytes = Encoding.ASCII.GetBytes(name);
+        bytes.AsSpan(0, Math.Min(bytes.Length, Layout.NameLength)).CopyTo(field);
+    }
+
+    private static void WriteCallsign(byte[] record, int offset, string callsign)
+    {
+        var field = record.AsSpan(offset, Layout.CallsignLength);
+        field.Clear();
+        var bytes = Encoding.ASCII.GetBytes(callsign);
+        bytes.AsSpan(0, Math.Min(bytes.Length, Layout.CallsignLength)).CopyTo(field);
+    }
+
+    /// <summary>
+    /// One region is masked: the two live VFO records at <see cref="Layout.VfoBase"/>, which
+    /// the radio rewrites itself the moment a codeplug is written.
     ///
-    /// They are documented rather than masked. Nothing plugmatic models lives in them, and a
-    /// mask drawn around three regions inferred from one 25-minute diff would hide a real
-    /// difference later — which is the more expensive mistake. [format §2]
+    /// Five consecutive reads with the radio idle are byte-identical, so nothing was masked
+    /// on read evidence alone — the VFO mask was added only when a full-plug write produced
+    /// nine differing bytes there and nowhere else, which is evidence rather than inference.
+    /// Its extent is what the radio itself reports: `FO 0` and `FO 1` are these two records
+    /// byte for byte, and `FO 2` onwards answer `N`.
+    ///
+    /// The other regions that move with use — a status log carrying the battery voltage, and
+    /// the list of APRS stations heard on the air, both around `0x015000` — need no mask at
+    /// all, because they sit inside the 14.2% of the image nothing ever writes. [format §2]
     /// </summary>
     public ImageComparison Compare(ReadOnlyMemory<byte> a, ReadOnlyMemory<byte> b)
     {
@@ -343,7 +640,7 @@ public sealed class Thd75aCodec : IRadioCodec
         var differences = new List<string>();
         ReadOnlySpan<byte> x = a.Span, y = b.Span;
         for (int i = 0; i < x.Length && differences.Count < 20; i++)
-            if (x[i] != y[i])
+            if (x[i] != y[i] && !Layout.IsVolatile(i))
                 differences.Add($"0x{i:X6}: {x[i]:X2} != {y[i]:X2}");
         return differences.Count == 0 ? ImageComparison.Same : new ImageComparison(false, differences);
     }

@@ -16,22 +16,21 @@ radio sends, in address order.
 
 ## 2. Volatile regions
 
-Five consecutive reads with the radio idle came back **byte-identical**, so nothing is masked
-in `Compare`.
+One region is masked in `Compare`: the **two live VFO records at `0x000300`-`0x000350`**, in
+the same 40-byte shape as a memory.
 
-That is a weaker statement than "nothing changes", and the difference is worth writing down.
-Comparing a read against one taken 25 minutes earlier — with the radio in use in between —
-shows 211 bytes differing in three identifiable places:
+Bounded by evidence, which matters because masking is how a real write failure gets hidden.
+Five consecutive reads with the radio idle are byte-identical, so nothing was masked on read
+evidence alone. The mask went in only when the first full-plug write came back with nine
+differing bytes, all inside those two records: an offset the radio cleared, a tuning step and
+modulation it recomputed, and tone bytes it reset — with no operator action. Its extent is
+what the radio itself reports: `FO 0` and `FO 1` are these two records byte for byte, and
+`FO 2` onwards answer `N`.
 
-| Region | What it looks like |
-|---|---|
-| `0x000300`-`0x00038A` | current VFO frequency and band state; it tracked a `FO 0` query |
-| `0x015000`-`0x0155xx` | a recently-used list, and ASCII status text including battery volts |
-| `0x015F00`-`0x015FFF` | received APRS stations — a callsign heard on the air appeared here |
-
-These change with use, not on their own, which is why back-to-back reads do not see them.
-They are recorded rather than masked: nothing plugmatic models lives in them, and a mask
-written from three guesses would hide a real difference later.
+Other regions do move with use — a status log carrying the battery voltage, and the list of
+APRS stations heard on the air, both around `0x015000`. **They need no mask**, because they sit
+inside the 14.2% of the image that nothing ever writes (protocol §6.3). A read taken 25 minutes
+after another, with the radio in use between, differs by 211 bytes across those and the VFO.
 
 ## 3. Tables
 
@@ -225,6 +224,60 @@ tone. Cross mode is the one mode where the two differ, and memory 037 `KB0VJJ VH
 it on the display 2026-08-24: **offset 11 is transmit** (88.5) and offset 12 is receive
 (123.0).
 
+**Cross mode** is also the escape hatch for anything else asymmetric, and offset 14's high
+nibble says which of four arrangements applies:
+
+| Index | Meaning |
+|---|---|
+| 0 | DCS out, nothing required in |
+| 1 | CTCSS out, DCS in |
+| 2 | DCS out, CTCSS in |
+| 3 | CTCSS out, a different CTCSS in |
+
+Index 3 is the anchored one above. The other three come from the same four-entry table and were
+confirmed by round-tripping a constructed record through an independent decoder; nobody has read
+one off the display, which is recorded as an anchor debt.
+
+Index 0 is not a curiosity. A DCS code *sent but not required on receive* is ordinary on
+repeaters, and the plain `0x20` bit cannot express it because it applies both ways — using it
+there gates the operator's receive on a code the repeater may never send, producing a channel
+that looks correct and sounds dead. The builder generates such channels, so this case is
+reached on any real plug.
+
+### 4.7 Fields plugmatic preserves rather than decides
+
+Two per-memory fields are operator preferences with no derivable rule, carried through untouched
+from the record being replaced:
+
+- **Tuning step** (offset 8, high nibble). The operator's own image agrees with "smallest step
+  that divides the frequency" only 25 times in 76 — which is what a preference looks like. A
+  record plugmatic creates from nothing uses that smallest dividing step, so the dial always
+  lands back on the channel.
+- **The offset field on a simplex memory** (offsets 4-7). Inert when the duplex nibble is zero,
+  and the radio keeps whatever was last set there — every GMRS simplex channel in this
+  operator's image carries a dormant 5 MHz.
+
+Both were found by diffing a re-encode of a real image against the original, which is the only
+check that sees them: 72 bytes differed, all of them the second kind. Zeroing that offset
+decoded identically and passed every semantic check while quietly discarding the shift the
+operator gets back the moment they switch the memory to duplex. A re-encode is now
+**byte-identical**, and a test asserts it.
+
+### 4.8 No channel can be marked receive-only
+
+The record has no transmit-inhibit field. All 40 bytes are accounted for, the radio's own `ME`
+report has no field that varies with it, and CHIRP's driver offers no `off` duplex for this
+model — its convention for exactly this.
+
+The consequence is **I4**. NOAA weather channels are receive-only by rule, and plugmatic marks
+them so in the IR; the radio has nowhere to put it. On a stock TH-D75A that is moot, because
+162 MHz is outside its 144-148 MHz transmit range and the hardware refuses. On a unit with the
+extended-transmit modification (§4.1.1) it is **not moot** — that reaches 136-174 MHz.
+
+`SupportsTransmitInhibit` is false, the conformance checks that would assert it stand down, and
+the radio's `PostWriteNote` names NOAA explicitly. A green validator must not imply a guarantee
+the format cannot provide.
+
 ## 5. D-Star
 
 Every memory carries three 8-byte callsign fields, whether or not it is a DV channel; on an
@@ -262,8 +315,17 @@ Settings, the VFO and call channels, APRS configuration and station log, the D-S
 lists (`MYCALL`/`URCALL`/`RPTCALL`), the position log, and the special program-scan limit
 channels. These are carried in the image and not represented in the IR.
 
-## 7. Encoding — not implemented
+## 7. Encoding
 
-`Encode` throws, and `CanEncode` is false. There is no captured write protocol
-(`thd75a-protocol.md` §6), so an encoded image has nowhere to go and no way to be checked
-against a radio. Reading, decoding and `plugmatic build --radio thd75a` all work.
+Onto a base image, always — there is no such thing as a TH-D75A image built from nothing.
+14.2% of it is never written by anything, most of the rest is settings the codec does not
+model, and even a channel record carries fields that belong to the operator (§4.7). The
+hardware write path always has the same-run pre-write read to hand (D7).
+
+A re-encode of a real image is **byte-identical**, which is a stronger claim than the shared
+conformance check makes of any other radio here and is the check that caught §4.7.
+
+An erased slot is completely uniform and is reproduced exactly: the record is 40 bytes of
+`0xFF`, the name is 16 zeros, and the flags are `FF 00 <group> FF` — the group survives an
+erase, so clearing a memory leaves it alone. All 924 empty slots of a real image are
+byte-identical, which is what makes that safe to assert.

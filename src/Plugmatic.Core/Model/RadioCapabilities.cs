@@ -86,6 +86,35 @@ public sealed record RadioCapabilities(
     public bool SupportsDStar { get; init; }
 
     /// <summary>
+    /// True where a zone stores its members as an ordered list the operator controls.
+    ///
+    /// False on the TH-D75A, where a "zone" is the radio's memory group and membership is a
+    /// **per-channel index**, not a list — so a group's members are always in memory order and
+    /// there is nowhere to record any other order. Comparing member *order* on such a radio
+    /// tests something the format cannot express; comparing the member *set* still means
+    /// exactly what it should. [thd75a-format.md §3.3]
+    /// </summary>
+    public bool ZoneMembersAreOrdered { get; init; } = true;
+
+    /// <summary>
+    /// True where a memory channel can be marked receive-only in the codeplug.
+    ///
+    /// False on the TH-D75A, whose 40-byte memory record has no transmit-inhibit field: the
+    /// record is fully accounted for without one, the radio's own `ME` report has no field that
+    /// varies with it, and CHIRP's driver for this model offers no `off` duplex — its
+    /// convention for exactly this. On that radio a memory always transmits, and what stops it
+    /// is the hardware's band limits rather than anything a codeplug says.
+    ///
+    /// The consequence is I4. NOAA weather channels are receive-only unconditionally, and on a
+    /// stock TH-D75A that is satisfied by accident — 162 MHz is outside its transmit range. It
+    /// stops being satisfied on a unit with the extended-transmit modification, which reaches
+    /// 136-174 MHz. plugmatic still marks the channels inhibited in the IR, because that is
+    /// what they are; it cannot make the radio agree, and says so rather than letting a green
+    /// validator imply otherwise. [thd75a-format.md §4.8]
+    /// </summary>
+    public bool SupportsTransmitInhibit { get; init; } = true;
+
+    /// <summary>
     /// True where the radio stores transmit power **per memory channel**. False on the
     /// TH-D75A, whose power is a per-band setting reached with the PWR key and is not part of
     /// a memory record at all — the 40-byte record is fully accounted for without it, the

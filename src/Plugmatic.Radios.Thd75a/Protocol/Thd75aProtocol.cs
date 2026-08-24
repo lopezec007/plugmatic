@@ -23,10 +23,11 @@ public sealed class Thd75aProtocolException(string message) : Exception(message)
 /// the `E` that ends the session — see <see cref="EndSessionAsync"/>, which is why that method
 /// matters far more here than its equivalent on any other radio in this project.
 ///
-/// **Read-only for now.** `SupportsWrite` is false because the capture is of a download. It
-/// pins the framing, the block sequence, the acknowledgement handshake and the teardown, and
-/// says nothing about whether a write is `W`-shaped, what it acknowledges, or which of the
-/// 1,955 blocks the vendor tooling is willing to send. [protocol §6]
+/// The write side comes from a separate USBPcap capture of **Kenwood's own MCP-D75**
+/// programming this radio, which was needed because CHIRP cannot write to it at all — it sends
+/// a well-formed frame into the read-only mode `0M PROGRAM` grants and the radio ignores it
+/// completely. See <see cref="WriteImageAsync"/>: the write is a transaction around a validity
+/// header, and it touches 85.8% of the image and no more. [protocol §6, §7]
 /// </summary>
 public sealed class Thd75aProtocol : IRadioProtocol
 {
@@ -51,6 +52,13 @@ public sealed class Thd75aProtocol : IRadioProtocol
     /// </summary>
     private const byte CmdEndSession = (byte)'E';
 
+    /// <summary>
+    /// Commits a write session. A *read* session ends with `E`; a *write* session ends with
+    /// `F`, and the radio acknowledges it. Both were observed in vendor captures of the two
+    /// session types. [protocol §7.4]
+    /// </summary>
+    private const byte CmdFinishWrite = (byte)'F';
+
     // ---- clone mode ---------------------------------------------------------
 
     private const byte OpRead = (byte)'R';    // host -> radio: R addr[3] len[1]
@@ -61,6 +69,14 @@ public sealed class Thd75aProtocol : IRadioProtocol
     /// <summary>The radio took ~0.69 s to answer `0M PROGRAM` on this unit.</summary>
     private static readonly TimeSpan CloneEnterTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan BlockTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Write acknowledgements are normally ~1.2 ms apart — the round trip and nothing else, as
+    /// the vendor tool applies no pacing. The one exception is the frame carrying the
+    /// invalidated header, which took 32 ms, so this is generous enough to cover a flash erase
+    /// without hiding a radio that has actually stopped answering.
+    /// </summary>
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(5);
 
     private bool _cloneMode;
     private string? _model;
@@ -195,6 +211,43 @@ public sealed class Thd75aProtocol : IRadioProtocol
     /// sides exchange an ACK before the next block. A length byte of zero means 256 — the
     /// only length the capture ever shows. [protocol §4]
     /// </summary>
+    /// <summary>
+    /// Read `length` bytes at `address`. The vendor tool uses short reads freely — it opens a
+    /// download with 48 bytes at zero and 200 at 0x38, stepping around a region it never
+    /// touches — so length is a parameter here rather than always a full page.
+    /// </summary>
+    private static async Task<byte[]> ReadBlockAtAsync(ISerialLink link, int address, int length,
+                                                       CancellationToken ct)
+    {
+        var request = new byte[5];
+        request[0] = OpRead;
+        request[1] = (byte)(address >> 16);
+        request[2] = (byte)(address >> 8);
+        request[3] = (byte)address;
+        request[4] = (byte)(length == Layout.BlockSize ? 0 : length);
+        await link.WriteAsync(request, ct);
+
+        var header = new byte[5];
+        if (!await ReadExactAsync(link, header, BlockTimeout, ct))
+            throw new Thd75aProtocolException($"Timed out waiting for {length} bytes at 0x{address:X6}.");
+        if (header[0] != OpData)
+            throw new Thd75aProtocolException(
+                $"Read 0x{address:X6}: expected a 'W' data frame, got 0x{header[0]:X2}.");
+        int got = header[1] << 16 | header[2] << 8 | header[3];
+        if (got != address)
+            throw new Thd75aProtocolException($"Asked for 0x{address:X6}, radio sent 0x{got:X6}.");
+
+        var data = new byte[length];
+        if (!await ReadExactAsync(link, data, BlockTimeout, ct))
+            throw new Thd75aProtocolException($"Timed out reading {length} bytes at 0x{address:X6}.");
+
+        await link.WriteAsync(new[] { Ack }, ct);
+        var ack = new byte[1];
+        if (!await ReadExactAsync(link, ack, BlockTimeout, ct))
+            throw new Thd75aProtocolException($"Timed out waiting for the ACK after 0x{address:X6}.");
+        return data;
+    }
+
     private static async Task<byte[]> ReadBlockAsync(ISerialLink link, int address, CancellationToken ct)
     {
         var request = new byte[5];
@@ -243,14 +296,105 @@ public sealed class Thd75aProtocol : IRadioProtocol
 
     // ------------------------------------------------------------ write
 
-    public Task WriteImageAsync(ISerialLink link, ReadOnlyMemory<byte> image, ReadOnlyMemory<byte>? baseline,
-                                IProgress<TransferProgress>? progress, CancellationToken ct) =>
-        throw new Thd75aProtocolException(
-            "Writing to the TH-D75A is not implemented. The protocol here comes from a capture " +
-            "of a download, which pins the framing and the session and says nothing about how a " +
-            "write frame is shaped or acknowledged. Sending an invented write frame to a radio " +
-            "is how this project destroyed an operator's codeplug twice on the AnyTone. " +
-            "[thd75a-protocol.md §6]");
+    /// <summary>
+    /// Write the image, reproducing the vendor tool's sequence frame for frame.
+    ///
+    /// The shape is a **transaction around the 6-byte validity header at `0x000000`**:
+    ///
+    /// <code>
+    ///   R 000000 06                     read the real header
+    ///   W 000000 30  (byte 0 = 0xFF)    mark the codeplug invalid, first body page with it
+    ///   W ...                           the rest of the writable ranges, in order
+    ///   W 000000 06  (the real header)  mark it valid again
+    ///   F                               commit
+    /// </code>
+    ///
+    /// An interruption anywhere in the middle therefore leaves the radio holding a codeplug it
+    /// can *see* is incomplete, instead of a plausible-looking half-written one. That is worth
+    /// far more than the two frames it costs, and it is reproduced rather than improved on.
+    ///
+    /// Two things the vendor tool does that are deliberately **not** reproduced:
+    /// it sets the radio's clock with `RT &lt;YYMMDDHHMMSS&gt;` before starting, which is a side
+    /// effect the operator did not ask for and cannot plausibly be part of a write unlock; and
+    /// it ends a *read* session with `E` but a *write* session with `F`, which is reproduced.
+    /// [thd75a-protocol.md §7]
+    /// </summary>
+    public async Task WriteImageAsync(ISerialLink link, ReadOnlyMemory<byte> image, ReadOnlyMemory<byte>? baseline,
+                                      IProgress<TransferProgress>? progress, CancellationToken ct)
+    {
+        if (image.Length != Layout.ImageSize)
+            throw new Thd75aProtocolException($"Image must be {Layout.ImageSize} bytes, got {image.Length}.");
+
+        await EnterCloneModeAsync(link, ct);
+
+        // The vendor tool reads the header before touching anything, and writes back exactly
+        // what it read. Reading it from the radio rather than trusting the image means an
+        // image built against a different unit cannot overwrite this radio's own header.
+        var header = await ReadBlockAtAsync(link, Layout.HeaderOffset, Layout.HeaderLength, ct);
+
+        var frames = Layout.WriteFrames().ToList();
+        int total = frames.Sum(f => f.Length), done = 0;
+
+        bool first = true;
+        foreach (var (address, length) in frames)
+        {
+            var payload = image.Span.Slice(address, length).ToArray();
+
+            // The first frame carries the header page, with the validity byte knocked out.
+            if (first)
+            {
+                if (address != Layout.HeaderOffset || length != Layout.HeaderPageLength)
+                    throw new Thd75aProtocolException(
+                        $"The write plan must open with {Layout.HeaderPageLength} bytes at " +
+                        $"0x{Layout.HeaderOffset:X6}; it opens with {length} at 0x{address:X6}. " +
+                        "The validity-marker transaction depends on that frame being first.");
+                payload[0] = Layout.HeaderInvalid;
+                first = false;
+            }
+
+            await WriteBlockAsync(link, address, payload, ct);
+            done += length;
+            progress?.Report(new TransferProgress("write", done, total));
+        }
+
+        // Restore the header the radio gave us, which re-validates the codeplug, then commit.
+        await WriteBlockAsync(link, Layout.HeaderOffset, header, ct);
+        await link.WriteAsync(new[] { CmdFinishWrite }, ct);
+
+        var ack = new byte[1];
+        if (!await ReadExactAsync(link, ack, WriteTimeout, ct))
+            throw new Thd75aProtocolException(
+                "The radio did not acknowledge the commit. The codeplug may still be marked " +
+                "invalid; read it back before trusting it. [thd75a-protocol.md §7.2]");
+        if (ack[0] != Ack)
+            throw new Thd75aProtocolException($"Commit: expected ACK 0x06, got 0x{ack[0]:X2}.");
+
+        // A write session ends with its commit, not with the read session's `E`.
+        _cloneMode = false;
+    }
+
+    /// <summary>One write frame: `W addr[3] len[1] data`, answered with a single ACK.</summary>
+    private static async Task WriteBlockAsync(ISerialLink link, int address, byte[] data, CancellationToken ct)
+    {
+        var frame = new byte[5 + data.Length];
+        frame[0] = OpData;
+        frame[1] = (byte)(address >> 16);
+        frame[2] = (byte)(address >> 8);
+        frame[3] = (byte)address;
+        frame[4] = (byte)(data.Length == Layout.BlockSize ? 0 : data.Length);
+        data.CopyTo(frame, 5);
+        await link.WriteAsync(frame, ct);
+
+        var ack = new byte[1];
+        if (!await ReadExactAsync(link, ack, WriteTimeout, ct))
+            throw new Thd75aProtocolException(
+                $"Timed out waiting for the acknowledgement after writing 0x{address:X6}. " +
+                "A TH-D75A that stops acknowledging mid-write needs its own power cycled — the " +
+                "`E` recovery byte does not reach it. [thd75a-protocol.md §6.2]");
+        if (ack[0] != Ack)
+            throw new Thd75aProtocolException(
+                $"Write 0x{address:X6}: expected ACK 0x06, got 0x{ack[0]:X2}.");
+    }
 
     private static async Task<bool> ReadExactAsync(ISerialLink link, Memory<byte> buffer,
                                                    TimeSpan timeout, CancellationToken ct)

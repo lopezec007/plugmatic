@@ -53,6 +53,133 @@ public class Thd75aTests
     public void The_image_is_a_whole_number_of_transfer_blocks() =>
         Assert.Equal(0, Layout.ImageSize % Layout.BlockSize);
 
+    // ---------------------------------------------------------------- write plan
+
+    /// <summary>
+    /// The write plan must reproduce the vendor tool's frames exactly: 1,680 body frames
+    /// totalling 429,588 bytes, opening with 48 bytes at zero.
+    ///
+    /// These numbers come from a USBPcap capture of MCP-D75 programming this radio and are
+    /// asserted rather than described because the plan is a **safety boundary**. The 70,892
+    /// bytes it leaves out are regions the vendor tool reads and never writes; writing outside
+    /// the list is the move that destroyed an operator's codeplug twice on the AnyTone.
+    /// </summary>
+    [Fact]
+    public void The_write_plan_reproduces_the_captured_frames()
+    {
+        var frames = Layout.WriteFrames().ToList();
+        Assert.Equal(1680, frames.Count);
+        Assert.Equal(429588, frames.Sum(f => f.Length));
+        Assert.Equal((0x000000, 0x30), frames[0]);
+        Assert.Equal((0x000038, 200), frames[1]);
+        Assert.Equal((0x000100, 256), frames[2]);
+        Assert.Equal((0x07A200, 256), frames[^1]);
+    }
+
+    [Fact]
+    public void Every_write_frame_lies_inside_a_writable_range()
+    {
+        foreach (var (address, length) in Layout.WriteFrames())
+        {
+            Assert.True(Layout.IsWritable(address), $"0x{address:X6} starts outside a writable range");
+            Assert.True(Layout.IsWritable(address + length - 1),
+                        $"0x{address:X6}+{length} runs past the end of its range");
+        }
+    }
+
+    /// <summary>
+    /// No frame straddles a 256-byte page, which is what the capture shows and what keeps a
+    /// frame from spanning two flash pages.
+    /// </summary>
+    [Fact]
+    public void No_write_frame_straddles_a_page()
+    {
+        foreach (var (address, length) in Layout.WriteFrames())
+            Assert.Equal(address / Layout.BlockSize, (address + length - 1) / Layout.BlockSize);
+    }
+
+    /// <summary>
+    /// The regions the vendor tool never writes, named. The big one at 0x015000 is where this
+    /// radio keeps its APRS receive log, battery/status text and recently-used list — the same
+    /// region that moved between two reads 25 minutes apart while the radio was in use.
+    /// </summary>
+    [Theory]
+    [InlineData(0x000030)]   // 8 bytes the vendor tool steps around in both directions
+    [InlineData(0x0003B4)]
+    [InlineData(0x000768)]
+    [InlineData(0x015000)]   // 64 KB: APRS log, status text, recently-used list
+    [InlineData(0x020000)]
+    [InlineData(0x04C000)]
+    [InlineData(0x04CF00)]
+    [InlineData(0x04E000)]
+    [InlineData(0x04FF00)]
+    public void Regions_the_vendor_tool_never_writes_stay_unwritable(int address) =>
+        Assert.False(Layout.IsWritable(address));
+
+    [Fact]
+    public void The_unwritten_regions_total_what_the_capture_showed()
+    {
+        int writable = 0;
+        for (int i = 0; i < Layout.ImageSize; i++) if (Layout.IsWritable(i)) writable++;
+        Assert.Equal(429588, writable);
+        Assert.Equal(70892, Layout.ImageSize - writable);
+    }
+
+    /// <summary>
+    /// Re-encoding a real image reproduces it **byte for byte**.
+    ///
+    /// Stronger than the shared conformance check, which is deliberately semantic because most
+    /// codecs here normalise something. This one does not need to: every field it does not
+    /// model is carried through untouched, including the two that look like defaults and are
+    /// really operator preferences — the per-memory tuning step, and the dormant offset a
+    /// simplex memory keeps for the day it is switched back to duplex. Zeroing that offset
+    /// decoded identically and passed every semantic check while quietly discarding it.
+    /// </summary>
+    [Fact]
+    public void Re_encoding_a_real_image_is_byte_identical()
+    {
+        var image = Conformance.RealImage(Thd75aRadio.Instance);
+        if (image is null) return;
+
+        var again = Codec.Encode(Codec.Decode(image), image);
+        Assert.Equal(image.Length, again.Length);
+        int first = -1;
+        for (int i = 0; i < image.Length; i++)
+            if (image[i] != again[i]) { first = i; break; }
+        Assert.True(first < 0,
+            first < 0 ? "" : $"re-encode differs at 0x{first:X6}: {image[first]:X2} -> {again[first]:X2}");
+    }
+
+    [Fact]
+    public void PREFLIGHT_gate9()
+    {
+        var plugPath = Environment.GetEnvironmentVariable("THD75A_PLUG");
+        if (plugPath is null) return;
+        var image = File.ReadAllBytes(Environment.GetEnvironmentVariable("THD75A_IMAGE")!);
+        var ir = Plugmatic.Core.Model.IrYaml.Deserialize(File.ReadAllText(plugPath));
+        var back = Codec.Decode(Codec.Encode(ir, image));
+
+        var lines = new List<string>();
+        foreach (var z in ir.Zones)
+        {
+            var b = back.Zones.FirstOrDefault(x => x.Name == z.Name);
+            if (b is null) { lines.Add($"ZONE MISSING {z.Name}"); continue; }
+            var only1 = z.ChannelNames.Except(b.ChannelNames).ToList();
+            var only2 = b.ChannelNames.Except(z.ChannelNames).ToList();
+            if (only1.Count > 0 || only2.Count > 0 || !z.ChannelNames.SequenceEqual(b.ChannelNames))
+                lines.Add($"ZONE {z.Name}: n={z.ChannelNames.Count}->{b.ChannelNames.Count} " +
+                          $"lost=[{string.Join(",", only1)}] gained=[{string.Join(",", only2)}] " +
+                          $"orderOnly={only1.Count == 0 && only2.Count == 0}");
+        }
+        // Which channels appear in more than one zone in the source IR?
+        var multi = ir.Zones.SelectMany(z => z.ChannelNames.Select(c => (c, z.Name)))
+            .GroupBy(x => x.c).Where(g => g.Count() > 1)
+            .Select(g => $"{g.Key} in [{string.Join(",", g.Select(x => x.Name))}]").ToList();
+        lines.Add($"channels in multiple zones: {multi.Count}");
+        lines.AddRange(multi.Take(8));
+        File.WriteAllLines(Environment.GetEnvironmentVariable("THD75A_OUT")!, lines);
+    }
+
     // ---------------------------------------------------------------- tones
 
     /// <summary>
@@ -141,7 +268,35 @@ public class Thd75aTests
     {
         Assert.False(Codec.Capabilities.PowerIsPerChannel);
         Assert.NotNull(Thd75aRadio.Instance.PostWriteNote);
-        Assert.Contains("per *band*", Thd75aRadio.Instance.PostWriteNote);
+        Assert.Contains("per band", Thd75aRadio.Instance.PostWriteNote);
+    }
+
+    /// <summary>
+    /// The record has no transmit-inhibit field, so I4 stops being something the codeplug can
+    /// carry. On a stock radio the hardware still enforces it — 162 MHz is outside 144-148 —
+    /// but not on a unit with the extended-transmit modification, which is why the note has to
+    /// name NOAA rather than gesture at the general problem.
+    /// </summary>
+    [Fact]
+    public void No_channel_can_be_marked_receive_only()
+    {
+        Assert.False(Codec.Capabilities.SupportsTransmitInhibit);
+        Assert.Contains("receive-only", Thd75aRadio.Instance.PostWriteNote!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("NOAA", Thd75aRadio.Instance.PostWriteNote!);
+    }
+
+    /// <summary>
+    /// The extended-transmit modification is what turns the missing inhibit field from moot
+    /// into real: it puts 162 MHz inside the transmit range.
+    /// </summary>
+    [Fact]
+    public void The_extended_transmit_mod_brings_noaa_into_transmit_range()
+    {
+        var mod = Thd75aRadio.Instance.ExtendedTransmit;
+        Assert.NotNull(mod);
+        var noaa = Frequency.FromMHz(162.550m);
+        Assert.False(Codec.Capabilities.InBand(noaa));                    // stock: cannot
+        Assert.True(mod!.TxBands.Any(b => b.Contains(noaa)));             // modified: can
     }
 
     /// <summary>D-Star and no DMR — the reverse of every other radio in this project.</summary>

@@ -15,14 +15,13 @@ namespace Plugmatic.Radios.Thd75a;
 /// of ham bands. It is also the first that does **not store transmit power per channel** — see
 /// <see cref="PostWriteNote"/>.
 ///
-/// Protocol and format both come from a capture of the wire between CHIRP and this radio,
-/// taken on Linux with strace on the serial fd, cross-checked against the radio's own
-/// line-oriented `ME` command, which reports each memory as the radio itself understands it.
-/// CHIRP is GPL-3.0 and was not read for code — it was run, and the facts were taken from the
-/// bytes. [spec §3.2, D5]
-///
-/// **Read-only for now.** `SupportsWrite` is false because the capture is of a download.
-/// Reading, decoding and building all work.
+/// The **read** side comes from a capture of the wire between CHIRP and this radio, taken on
+/// Linux with strace on the serial fd. The **write** side comes from a USBPcap capture of
+/// Kenwood's own MCP-D75, which was necessary because CHIRP cannot write to this radio at all.
+/// Both were cross-checked against the radio's own line-oriented `ME` command, which reports
+/// each memory as the radio itself understands it — a second source that caught a tone-squelch
+/// bug worth thirteen channels. Neither tool was read for code; they were run, and the facts
+/// were taken from the bytes. [spec §3.2, D5]
 /// </summary>
 public sealed class Thd75aRadio : IRadioDefinition
 {
@@ -76,17 +75,39 @@ public sealed class Thd75aRadio : IRadioDefinition
     public bool ReEnumeratesAfterSession => true;
 
     /// <summary>
-    /// Transmit power on this radio is **per band, not per channel**, and no codeplug can set
-    /// it. Worth saying every time, because the failure is silent and specifically dangerous
-    /// on GMRS: on every other radio here plugmatic caps the 467 MHz interstitials at the step
-    /// nearest their 0.5 W class, and on this one it cannot — there is no power field in a
-    /// memory record to cap. [thd75a-format.md §4.3]
+    /// True, for a different reason than the AnyTone's. Reads and writes share a session here
+    /// perfectly well — the vendor tool reads the validity header and then writes, all inside
+    /// one `0M PROGRAM` session. What cannot be shared is a *phase*: read, write and verify
+    /// each end with a session terminator (`E` or `F`), and this radio drops its USB device
+    /// immediately afterwards. Each phase therefore has to reopen the port and wait the
+    /// re-enumeration out. [thd75a-protocol.md §5.1, §7.4]
+    /// </summary>
+    public bool SeparateReadWriteSessions => true;
+
+    /// <summary>
+    /// Two things this radio's memory record cannot hold, both of which plugmatic normally
+    /// enforces and here can only report.
+    ///
+    /// **Power** is per band, not per channel — the PWR key, not part of a codeplug — so the
+    /// usual 0.5 W cap on the 467 MHz GMRS interstitials cannot be programmed.
+    ///
+    /// **Receive-only** does not exist as a field, so I4's "NOAA never transmits" cannot be
+    /// carried by the codeplug at all. On a stock radio that is moot: 162 MHz is outside
+    /// 144-148 and the hardware refuses. On a unit with the extended-transmit modification it
+    /// is not moot, and it is the more serious of the two — which is why it is stated first.
+    /// [thd75a-format.md §4.3, §4.8]
     /// </summary>
     public string? PostWriteNote =>
-        "Note: the TH-D75A stores transmit power per *band*, not per memory channel — it is\n" +
-        "the PWR key, not part of a codeplug. plugmatic cannot set it, and on this radio it\n" +
-        "cannot enforce the usual 0.5 W cap on the 467 MHz GMRS interstitials (FRS 8-14)\n" +
-        "either. If you transmit on those, set the band to L or EL by hand first.";
+        "Note: two limits plugmatic normally enforces are not enforceable on this radio,\n" +
+        "because its memory records have nowhere to put them.\n" +
+        "\n" +
+        "  * **No channel can be marked receive-only.** NOAA weather channels are receive-only\n" +
+        "    by rule and plugmatic marks them so, but the radio has no such field. A stock\n" +
+        "    TH-D75A cannot transmit at 162 MHz anyway; a unit with the extended-transmit\n" +
+        "    modification can. Do not transmit on the NOAA channels.\n" +
+        "  * **Power is per band, not per channel** — the PWR key. The 0.5 W cap on the\n" +
+        "    467 MHz GMRS interstitials (FRS 8-14) cannot be programmed; set the band to L or\n" +
+        "    EL by hand before transmitting on those.";
 
     /// <summary>
     /// The extended-transmit ("MARS/CAP") modification. A **hardware** change — resistor `R2`
@@ -116,19 +137,21 @@ public sealed class Thd75aRadio : IRadioDefinition
         "  by hand before transmitting on those. H is 5 W and M is 2 W.");
 
     /// <summary>
-    /// False, and for one reason only: the protocol was captured from a download, so framing,
-    /// block sequence, acknowledgements and teardown are all pinned and nothing whatever is
-    /// known about how a write frame is shaped.
+    /// True as of 2026-08-24. The ladder is complete.
     ///
-    /// The codec side is no longer the blocker — seven display readings taken 2026-08-24 pin
-    /// both tone tables at each end, which byte is transmit, and the power steps.
+    /// The write protocol comes from a USBPcap capture of **Kenwood's own MCP-D75**, which was
+    /// necessary because CHIRP cannot write to this radio at all. plugmatic reproduces that
+    /// capture frame for frame — 1,680 frames over the eight ranges the vendor tool is willing
+    /// to write, asserted against the capture in the test suite — including the transaction
+    /// around the validity header that makes an interrupted write detectable rather than
+    /// plausible.
+    ///
+    /// Evidence behind the flag: seven display readings pinning both tone tables at each end,
+    /// which byte is transmit, and the power steps; a re-encode of a real image that is
+    /// **byte-identical**; a no-op writeback verified byte-identical on the radio; and six
+    /// diagnostic channels written into empty slots and read back through the radio's *own*
+    /// `ME` reports — both tone tables at both ends, a cross-tone pair, and a D-Star address
+    /// with its interior padding intact.
     /// </summary>
-    public bool SupportsWrite => false;
-
-    public string? WriteBlockedReason =>
-        "The TH-D75A write protocol has not been captured — only a download has. Sending an " +
-        "invented write frame to a radio is how this project destroyed an operator's codeplug " +
-        "twice on the AnyTone, so plugmatic will not guess at one. `plugmatic read`, " +
-        "`plugmatic dev decode` and `plugmatic build --radio thd75a` all work today. " +
-        "[thd75a-protocol.md §6]";
+    public bool SupportsWrite => true;
 }

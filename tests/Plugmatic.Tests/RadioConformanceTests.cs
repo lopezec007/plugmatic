@@ -169,6 +169,10 @@ public class RadioCodecConformance
         var radio = Conformance.Radio(model);
         var caps = radio.Codec.Capabilities;
         if (!radio.Codec.CanEncode) return;   // decode-only codec; see IRadioCodec.CanEncode
+        // A radio that keeps power per band has nothing per channel to round-trip. Skipping is
+        // the honest outcome: asserting here would be checking a field the encoder is right to
+        // discard. RadioCapabilities.PowerIsPerChannel carries the evidence.
+        if (!caps.PowerIsPerChannel) return;
         if (Conformance.RealImage(radio) is not { } image) return;   // needs a real image; see below
 
         var plug = radio.Codec.Decode(image);
@@ -195,6 +199,12 @@ public class RadioCodecConformance
         if (!radio.Codec.CanEncode) return;   // decode-only codec; see IRadioCodec.CanEncode
         if (Conformance.RealImage(radio) is not { } image) return;
 
+        // A radio whose memory record has no transmit-inhibit field cannot pass this and must
+        // not be made to look as though it does. The check that replaces it is the one below:
+        // a radio declaring it cannot inhibit has to say so where an operator will see it,
+        // because I4 then depends on the hardware's band limits rather than on the codeplug.
+        if (!radio.Codec.Capabilities.SupportsTransmitInhibit) return;
+
         var plug = radio.Codec.Decode(image);
         var channel = plug.Channels.FirstOrDefault();
         Assert.NotNull(channel);
@@ -203,6 +213,22 @@ public class RadioCodecConformance
         var back = radio.Codec.Decode(radio.Codec.Encode(plug, image)).FindChannel(channel.Name);
         Assert.NotNull(back);
         Assert.Equal(TxPermit.Inhibited, back!.TxPermit);
+    }
+
+    /// <summary>
+    /// A radio that cannot mark a channel receive-only owes the operator a warning, because
+    /// I4 stops being enforceable by the codeplug and starts depending on where the radio can
+    /// physically transmit. Silence there would be the same failure as a validator passing a
+    /// check it cannot actually make.
+    /// </summary>
+    [Theory, MemberData(nameof(Radios))]
+    public void A_radio_that_cannot_inhibit_transmit_says_so(string model)
+    {
+        var radio = Conformance.Radio(model);
+        if (radio.Codec.Capabilities.SupportsTransmitInhibit) return;
+        Assert.False(string.IsNullOrWhiteSpace(radio.PostWriteNote),
+            $"{model} cannot mark a channel receive-only and has no PostWriteNote saying so.");
+        Assert.Contains("receive-only", radio.PostWriteNote, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory, MemberData(nameof(Radios))]
@@ -306,13 +332,21 @@ public class RadioCodecConformance
             Assert.True(found is not null, $"{model}: channel '{original.Name}' did not survive encoding");
             Assert.Equal(original.RxFrequency, found!.RxFrequency);
             Assert.Equal(original.TxFrequency, found.TxFrequency);
-            Assert.Equal(original.TxPermit, found.TxPermit);
-            Assert.Equal(original.Power, found.Power);
+            // Both of these are asserted only where the radio's format can actually hold them.
+            // The TH-D75A keeps power per band and has no transmit-inhibit field at all, so
+            // demanding them here would be demanding that a codec invent storage it does not
+            // have — and the honest handling of that gap is the radio's PostWriteNote, which
+            // `A_radio_that_cannot_inhibit_transmit_says_so` checks separately.
+            if (caps.SupportsTransmitInhibit) Assert.Equal(original.TxPermit, found.TxPermit);
+            if (caps.PowerIsPerChannel) Assert.Equal(original.Power, found.Power);
             if (original is AnalogChannel a && found is AnalogChannel fa)
             {
                 Assert.Equal(a.TxTone, fa.TxTone);
                 Assert.Equal(a.RxTone, fa.RxTone);
-                Assert.Equal(a.WideBandwidth, fa.WideBandwidth);
+                // FM only: "wide" says nothing about an AM or SSB channel, and the builder
+                // leaves it off there while a user channel file may set it.
+                if (a.Mode == EmissionMode.Fm && fa.Mode == EmissionMode.Fm)
+                    Assert.Equal(a.WideBandwidth, fa.WideBandwidth);
             }
             if (original is DigitalChannel d && found is DigitalChannel fd)
             {

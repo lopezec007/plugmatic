@@ -124,64 +124,93 @@ device re-registering rather than a link gone quiet. `ReEnumeratesAfterSession` 
 this radio, and with the port wait in place five consecutive reads succeeded and were
 byte-identical.
 
-## 6. Writing — not captured
+## 6. Writing
 
-**Unknown, and deliberately not guessed.** Everything above comes from a capture of a
-*download*. It pins the framing, the block sequence, the acknowledgement handshake and the
-teardown, and says nothing whatever about:
+Captured from **Kenwood's own MCP-D75** on Windows with USBPcap, because CHIRP cannot write
+to this radio at all (§6.5). plugmatic reproduces that capture frame for frame, and the test
+suite asserts the frame list against it: 1,680 body frames, 429,588 bytes, opening with 48
+bytes at zero and ending at `0x07A200`.
 
-- whether a write block is `W`-shaped or something else;
-- what acknowledges it, and whether a failure is reported at all;
-- whether writes are direct or staged until some commit (the AnyTone stages until `END`);
-- which of the 1,955 blocks the vendor tooling is actually willing to send — the HA1G writes
-  five of its ten sections and reads the rest, and sending a section it never sends is exactly
-  the move that destroyed this operator's codeplug twice on the AnyTone.
-
-`WriteImageAsync` throws.
-
-### 6.1 CHIRP's upload path does not work on this radio — measured, 2026-08-24
-
-The obvious way to close §6 is to capture CHIRP performing an upload. It was tried, as a
-**no-op**: download the radio, verify the image byte-for-byte against a twice-confirmed
-baseline, then hand the identical bytes straight back. The payload was checked afterwards and
-was indeed block 0's existing content, so nothing could have been lost even if it had applied.
-
-It does not work. After the ordinary `0M PROGRAM` / `0M` exchange and the baud change, CHIRP
-sends a single symmetric-looking frame:
+### 6.1 The session
 
 ```
-host  -> 'W' 00 00 00 00 <256 bytes>        (261 bytes, mirroring the read reply)
-radio -> (nothing)
+ID            -> ID TH-D75
+TY            -> TY K,4
+FV            -> FV 1.03
+RT 260824113303 -> echo            sets the radio's clock; NOT reproduced, see §6.6
+0M PROGRAM    -> 0M
+R 000000 06   -> W 000000 06 …     read the validity header
+W 000000 30   -> 06                first body page, header byte forced to 0xFF
+W …           -> 06                1,679 more, over the eight writable ranges
+W 000000 06   -> 06                restore the real header
+F             -> 06                commit
 ```
 
-The radio stays **completely silent** — CHIRP's own debug prints `Ack for block 0 was: b''`
-ten times over ten seconds before giving up. Not a NAK, not a malformed reply: no bytes at all.
-The mode `0M PROGRAM` grants is evidently **read-only**, and whatever puts this radio into a
-state that accepts writes, CHIRP's TH-D75 driver does not do it.
+### 6.2 The write is a transaction
 
-So the write side is not merely uncaptured — the one tool available here cannot produce a
-capture to take it from.
+This is the most valuable thing in the capture and it costs two frames.
 
-### 6.2 What that attempt cost, and the state it leaves
+Byte `0x000000` reads `0x04` on a good codeplug. The vendor tool reads the six-byte header,
+writes it straight back with that byte forced to `0xFF`, writes the entire body, and only then
+restores the original six bytes and commits with `F`. **An interruption anywhere in the middle
+leaves the radio holding a codeplug it can see is incomplete** rather than a plausible-looking
+half-written one.
 
-The radio wedged. Unlike the §5 case, the recovery byte `E` did **not** bring it back, and
-neither did waiting two minutes, nor the USB device re-enumerating on its own (its device
-number climbed 022 → 033 while still silent). It answers neither line commands nor block reads.
+Reproduced exactly, including reading the header from the radio rather than taking it from the
+image — so an image built against a different unit cannot overwrite this radio's own header.
 
-The radio itself puts a **communication-error message on its screen** when this happens, which
-is the useful part: it noticed the exchange had gone wrong and abandoned it rather than
-half-applying a frame. That is consistent with what it is probably doing — sitting part-way
-through parsing a write frame it wants more bytes for, swallowing everything sent to it as
-payload — and it is also why sending it anything further would be reckless rather than
-diagnostic.
+### 6.3 Only 85.8% of the image is written
 
-**It needs its own power cycled.** Confirmed afterwards: the radio came straight back, and a
-full read compared **byte-identical** to the pre-write baseline. Nothing was written, and
-nothing about the codeplug was ever at risk.
+Eight ranges, 429,588 bytes. The other 70,892 are read by the vendor tool and never written:
 
-### 6.3 What would actually close this
+| Never written | Size |
+|---|---|
+| `0x000030`-`0x000038` | 8 |
+| `0x0003B4`-`0x000400` | 76 |
+| `0x000768`-`0x000800` | 152 |
+| `0x015000`-`0x024D00` | 64,768 |
+| `0x04C000`-`0x04CD00` | 3,328 |
+| `0x04CF00`-`0x04D400` | 1,280 |
+| `0x04E000`-`0x04E400` | 1,024 |
+| `0x04FF00`-`0x050000` | 256 |
 
-A capture of a tool that **successfully** writes to a TH-D75 — realistically Kenwood's own
-MCP-D75, which is Windows software. Failing that, nothing here should invent a write-mode entry
-command by sweeping `0M` arguments: an unrecognised one is harmless, but the space plausibly
-contains firmware and bootloader entry points, and D14 puts those out of bounds unconditionally.
+The big one is where this radio keeps its APRS receive log, its battery and status text and its
+recently-used list — which is also why those need no volatile mask (§2): nothing writes them.
+
+`Layout.WritableRanges` is a **safety boundary, not an optimisation**. Writing outside it is
+the move that destroyed an operator's codeplug twice on the AnyTone.
+
+Each range is chunked into frames at 256-byte page boundaries, so no frame straddles a page.
+
+### 6.4 Timing
+
+None needed. Acknowledgements come back about 1.2 ms apart — the round trip and nothing else,
+with no pacing anywhere in the capture. The single exception is the frame carrying the
+invalidated header, which took 32 ms; that is a flash erase, and the write timeout is sized
+for it.
+
+A read session ends with `E`; a write session ends with `F`, and unlike `E` the radio
+acknowledges it.
+
+### 6.5 CHIRP cannot write to this radio — measured, 2026-08-24
+
+Worth keeping, because it is why the vendor capture was needed at all.
+
+CHIRP goes `0M PROGRAM` → `0M` → straight to a 261-byte `W` frame. The radio replies with
+**nothing at all** — its own debug prints `Ack for block 0 was: b''` ten times over ten seconds.
+Not a NAK; silence. Comparing the two sessions, MCP-D75 does two things CHIRP does not: it
+performs a **read** inside the session before writing, and it never writes across
+`0x000030`-`0x000038`. CHIRP's single frame covers that gap. Either could be the reason, and
+plugmatic reproduces the vendor sequence rather than picking one to test.
+
+That failed attempt also wedged the radio much harder than a failed read does: `E` did not
+recover it, waiting did not, and USB re-enumeration did not. The radio showed a communication
+error on its screen and needed its own power cycled. Nothing was written — a full read
+afterwards was byte-identical to the pre-write baseline.
+
+### 6.6 What is deliberately not reproduced
+
+`RT <YYMMDDHHMMSS>` sets the radio's clock, and MCP-D75 sends it before every write. plugmatic
+does not: it is a side effect the operator did not ask for, and it cannot plausibly be part of
+a write unlock. Writes succeed without it — confirmed by a no-op writeback, a six-channel
+write and a full 134-channel plug, all verified against the radio afterwards.

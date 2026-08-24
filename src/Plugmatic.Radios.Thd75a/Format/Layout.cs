@@ -72,6 +72,109 @@ public static class Layout
 
     public static int GroupNameOffset(int group) => GroupNameBase + group * NameLength;
 
+    // ---- volatile regions ---------------------------------------------------
+
+    /// <summary>
+    /// The radio's two live VFO records — band A and band B — in the same 40-byte shape as a
+    /// memory. Masked when comparing images, because the radio **rewrites them itself** the
+    /// moment a codeplug is written, with no operator action.
+    ///
+    /// Bounded by evidence rather than by guesswork, which matters: masking is how a real write
+    /// failure gets hidden. The extent is exactly two records because the radio says so — `FO 0`
+    /// and `FO 1` report these two byte for byte, and `FO 2` onwards answer `N`. What moved in
+    /// the first full-plug write was nine bytes across both of them: an offset the radio
+    /// cleared, a tuning step and modulation it recomputed, and tone bytes it reset.
+    ///
+    /// Everything plugmatic models lives elsewhere, so a genuine write failure inside this
+    /// window would be a failure to restore tuning state the operator changes with the dial.
+    /// [format §2]
+    /// </summary>
+    public const int VfoBase = 0x000300;
+    public const int VfoCount = 2;
+    public const int VfoLength = VfoCount * ChannelRecordSize;   // 0x000300 - 0x000350
+
+    public static bool IsVolatile(int address) =>
+        address >= VfoBase && address < VfoBase + VfoLength;
+
+    // ---- the write plan -----------------------------------------------------
+
+    /// <summary>
+    /// The 6-byte validity header at `0x000000`. Byte 0 reads `0x04` on a good codeplug.
+    ///
+    /// The vendor tool treats a write as a **transaction** around this: it reads these six
+    /// bytes, immediately writes them back with byte 0 forced to <see cref="HeaderInvalid"/>,
+    /// writes the whole body, and only then restores the original six bytes and commits. A
+    /// write interrupted anywhere in the middle therefore leaves the radio holding a codeplug
+    /// it can see is incomplete, rather than a plausible-looking half-written one.
+    ///
+    /// Reproduced exactly. This is the single most valuable thing in the write capture and it
+    /// costs two extra frames. [protocol §7.2]
+    /// </summary>
+    public const int HeaderOffset = 0x000000;
+    public const int HeaderLength = 6;
+    public const byte HeaderInvalid = 0xFF;
+
+    /// <summary>
+    /// The first body write, which also carries the invalidated header. 48 bytes at zero —
+    /// deliberately stopping at `0x30`, because `0x30`-`0x38` is one of the regions the vendor
+    /// tool never writes.
+    /// </summary>
+    public const int HeaderPageLength = 0x30;
+
+    /// <summary>
+    /// Address ranges the vendor tool writes, in its order. `[Start, End)`.
+    ///
+    /// **This list is the safety boundary and is not an optimisation.** The 70,892 bytes it
+    /// leaves out — 14.2% of the image — are regions the vendor tool reads and never writes,
+    /// and the large one at `0x015000` is exactly where this radio keeps its APRS receive log,
+    /// its battery/status text and its recently-used list. Writing outside this list is the
+    /// move that destroyed an operator's codeplug twice on the AnyTone; there is no reason to
+    /// believe this radio is more forgiving, and every reason not to find out.
+    ///
+    /// Each run is chunked into frames at 256-byte page boundaries, which is what the capture
+    /// shows and which falls out of the addressing anyway. [protocol §7.3]
+    /// </summary>
+    public static readonly (int Start, int End)[] WritableRanges =
+    [
+        (0x000000, 0x000030),
+        (0x000038, 0x0003B4),
+        (0x000400, 0x000768),
+        (0x000800, 0x015000),
+        (0x024D00, 0x04C000),
+        (0x04CD00, 0x04CF00),
+        (0x04D400, 0x04E000),
+        (0x04E400, 0x04FF00),
+        (0x050000, 0x07A300),
+    ];
+
+    /// <summary>True where the vendor tool is known to write. Everything else is left alone.</summary>
+    public static bool IsWritable(int address)
+    {
+        foreach (var (start, end) in WritableRanges)
+            if (address >= start && address < end) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// The frames a full write sends, in order: address and length, chunked at page
+    /// boundaries. Excludes the two header frames, which bracket this sequence.
+    /// </summary>
+    public static IEnumerable<(int Address, int Length)> WriteFrames()
+    {
+        foreach (var (start, end) in WritableRanges)
+        {
+            int at = start;
+            while (at < end)
+            {
+                // Split at the next 256-byte boundary so no frame straddles a page, matching
+                // the capture frame for frame.
+                int next = Math.Min(end, (at / BlockSize + 1) * BlockSize);
+                yield return (at, next - at);
+                at = next;
+            }
+        }
+    }
+
     // ---- channel record field offsets ---------------------------------------
 
     public const int RecRxFrequency = 0;    // u32 LE, Hz
@@ -110,4 +213,79 @@ public static class Layout
     public const int ModeUsb = 4;
     public const int ModeCw = 5;
     public const int ModeNfm = 6;
+
+    /// <summary>
+    /// The low nibble of <see cref="RecMode"/>, which plugmatic does not model as a field but
+    /// must produce correctly for a record it creates from nothing.
+    ///
+    /// Fully determined, and verified against all 76 occupied memories of a real image:
+    /// bit 0 is always set, bit 2 marks a sub-30 MHz memory, bit 3 marks narrow FM. Nothing
+    /// else was ever seen set.
+    /// </summary>
+    public static byte ModeLowNibble(ulong rxHz, bool narrowFm) =>
+        (byte)(0x01 | (rxHz < 30_000_000 ? 0x04 : 0x00) | (narrowFm ? 0x08 : 0x00));
+
+    /// <summary>
+    /// The cross-tone table, in <see cref="RecCross"/>'s high nibble. Cross mode is how this
+    /// radio expresses any tone arrangement that is not symmetric — including the common case
+    /// of a DCS code sent but not required on receive, which the plain DCS bit cannot do
+    /// because it applies both ways.
+    ///
+    /// Index 3 is **hardware-anchored**: memory 037 carries 88.5 out and 123.0 in, and the
+    /// operator confirmed which way round the radio shows them. The other three come from the
+    /// same four-entry table and were confirmed by round-tripping a constructed record through
+    /// an independent decoder; nobody has yet read one off the display, which is recorded as an
+    /// anchor debt. [format §4.6]
+    /// </summary>
+    public const int CrossDcsToNone = 0;      // DCS out, nothing required in
+    public const int CrossToneToDcs = 1;
+    public const int CrossDcsToTone = 2;
+    public const int CrossToneToTone = 3;
+
+    /// <summary>Constant low nibble of <see cref="RecCross"/> on every record seen.</summary>
+    public const byte CrossLowNibble = 0x0C;
+
+    // ---- erased slots -------------------------------------------------------
+
+    /// <summary>
+    /// What an unused memory looks like, and it is completely uniform: all 924 empty slots of
+    /// a real image are byte-identical. The record is `0xFF` throughout, the name is zeros, and
+    /// the flags are `FF 00 <group> FF` — the group survives, which is why clearing a slot
+    /// leaves byte 2 alone.
+    ///
+    /// Worth having exactly right. The AnyTone's worst format bug was a channel written into a
+    /// slot that had never held one, inheriting `0xFF` in every unmodelled field — including
+    /// whatever drives auto-scan, so selecting a generated channel started scanning.
+    /// </summary>
+    public const byte ErasedRecordByte = 0xFF;
+    public const byte ErasedNameByte = 0x00;
+
+    /// <summary>
+    /// Band index, stored beside the group and doubling as the in-use marker. Derived from the
+    /// receive frequency and verified against all 76 occupied memories of a real image.
+    /// </summary>
+    public static byte BandFor(ulong rxHz) => rxHz switch
+    {
+        < 30_000_000 => 4,
+        < 200_000_000 => 0,
+        < 300_000_000 => 1,
+        _ => 2,
+    };
+
+    /// <summary>
+    /// Tuning step for a record plugmatic creates. **A default, not a rule** — the field is a
+    /// per-memory user preference and the operator's own image agrees with this choice only 25
+    /// times in 76, which is exactly what a preference looks like. What matters is that the
+    /// chosen step divides the frequency exactly, so the dial lands back on the channel; the
+    /// smallest such step is the conservative answer. A record decoded from the radio keeps
+    /// whatever the operator chose. [format §4.7]
+    /// </summary>
+    public static byte TuningStepFor(ulong rxHz)
+    {
+        // Only the unambiguous steps are candidates; 8.33 kHz is a third of 25 and does not
+        // divide anything exactly in integer hertz.
+        foreach (var (hz, index) in new (ulong, byte)[] { (5000, 0), (6250, 1), (12500, 5), (25000, 8) })
+            if (rxHz % hz == 0) return index;
+        return 0;
+    }
 }

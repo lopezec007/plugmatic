@@ -91,7 +91,7 @@ public static class WriteFlow
             {
                 generated = codec.Encode(ir, preWrite);
                 var decoded = codec.Decode(generated);
-                var gateErrors = StructuralGate(ir, decoded);
+                var gateErrors = StructuralGate(ir, decoded, codec.Capabilities);
                 if (gateErrors.Count > 0)
                     throw new CliError("Round-trip gate failed (I3); refusing to write:\n  " +
                                        string.Join("\n  ", gateErrors), 3);
@@ -114,7 +114,7 @@ public static class WriteFlow
                 // and a factory image that has never been through plugmatic will differ in
                 // exactly those places while being perfectly well understood.
                 var reDecoded = codec.Decode(codec.Encode(decoded, generated));
-                var imageGateErrors = StructuralGate(decoded, reDecoded);
+                var imageGateErrors = StructuralGate(decoded, reDecoded, codec.Capabilities);
                 if (imageGateErrors.Count > 0)
                     throw new CliError(
                         "--image gate failed (I3): the codec does not round-trip this image's " +
@@ -212,7 +212,18 @@ public static class WriteFlow
     }
 
     /// <summary>Structural equality on the fields the IR models (names/order/values).</summary>
-    private static List<string> StructuralGate(Codeplug expect, Codeplug got)
+    /// <summary>
+    /// I3: does the codec still describe what it is about to write?
+    ///
+    /// `caps` is not decoration. Two of the fields checked here exist in plugmatic's IR but
+    /// not in every radio's format — the TH-D75A keeps transmit power per band and has no
+    /// transmit-inhibit field at all — and asserting them on such a radio fails a gate for a
+    /// field the encoder was right to discard. Guarding on the capability keeps the gate
+    /// meaning "the codec understood this" rather than "this radio is like the others". The
+    /// gap itself is not swallowed: it is declared on the capability, surfaced in the radio's
+    /// PostWriteNote, and checked by its own conformance test.
+    /// </summary>
+    private static List<string> StructuralGate(Codeplug expect, Codeplug got, RadioCapabilities caps)
     {
         var errors = new List<string>();
         void Check(bool ok, string what) { if (!ok) errors.Add(what); }
@@ -224,8 +235,10 @@ public static class WriteFlow
             Check(a.Name == b.Name, $"ch{i + 1} name '{a.Name}' != '{b.Name}'");
             Check(a.RxFrequency.Hz == b.RxFrequency.Hz, $"ch{i + 1} rx {a.RxFrequency} != {b.RxFrequency}");
             Check(a.TxFrequency.Hz == b.TxFrequency.Hz, $"ch{i + 1} tx {a.TxFrequency} != {b.TxFrequency}");
-            Check(a.TxPermit == b.TxPermit, $"ch{i + 1} txPermit {a.TxPermit} != {b.TxPermit}");
-            Check(a.Power == b.Power, $"ch{i + 1} power {a.Power} != {b.Power}");
+            if (caps.SupportsTransmitInhibit)
+                Check(a.TxPermit == b.TxPermit, $"ch{i + 1} txPermit {a.TxPermit} != {b.TxPermit}");
+            if (caps.PowerIsPerChannel)
+                Check(a.Power == b.Power, $"ch{i + 1} power {a.Power} != {b.Power}");
             Check(a.GetType() == b.GetType(), $"ch{i + 1} kind {a.GetType().Name} != {b.GetType().Name}");
             if (a is DigitalChannel da && b is DigitalChannel db)
             {
@@ -237,14 +250,28 @@ public static class WriteFlow
             {
                 Check(aa.RxTone == ab.RxTone, $"ch{i + 1} rxTone {aa.RxTone} != {ab.RxTone}");
                 Check(aa.TxTone == ab.TxTone, $"ch{i + 1} txTone {aa.TxTone} != {ab.TxTone}");
-                Check(aa.WideBandwidth == ab.WideBandwidth, $"ch{i + 1} bw");
+                // Bandwidth is an FM notion and comparing it anywhere else is noise: the
+                // builder deliberately leaves the flag off when it generates an AM or SSB
+                // channel, while an operator's own channel file may well set `bandwidth: wide`
+                // on the same frequency, and neither of them is wrong. A radio has one AM.
+                if (aa.Mode == EmissionMode.Fm && ab.Mode == EmissionMode.Fm)
+                    Check(aa.WideBandwidth == ab.WideBandwidth, $"ch{i + 1} bw");
+                Check(aa.Mode == ab.Mode, $"ch{i + 1} mode {aa.Mode} != {ab.Mode}");
             }
         }
         Check(expect.Zones.Count == got.Zones.Count, $"zone count {expect.Zones.Count} != {got.Zones.Count}");
         for (int i = 0; i < Math.Min(expect.Zones.Count, got.Zones.Count); i++)
         {
             Check(expect.Zones[i].Name == got.Zones[i].Name, $"zone{i + 1} name");
-            Check(expect.Zones[i].ChannelNames.SequenceEqual(got.Zones[i].ChannelNames), $"zone '{expect.Zones[i].Name}' members");
+            // Order matters only where the radio stores an ordered member list. Where a zone
+            // is a per-channel group index, members come back in memory order by construction
+            // and comparing the sequence would fail on every plug for no reason.
+            var want = expect.Zones[i].ChannelNames;
+            var have = got.Zones[i].ChannelNames;
+            Check(caps.ZoneMembersAreOrdered
+                    ? want.SequenceEqual(have)
+                    : want.Count == have.Count && !want.Except(have).Any(),
+                  $"zone '{expect.Zones[i].Name}' members");
         }
         Check(expect.Contacts.Count == got.Contacts.Count, $"contact count {expect.Contacts.Count} != {got.Contacts.Count}");
         for (int i = 0; i < Math.Min(expect.Contacts.Count, got.Contacts.Count); i++)

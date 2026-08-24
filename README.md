@@ -15,14 +15,12 @@ factory CPS, no external tools). License: 0BSD.
 | `d878uv` | AnyTone AT-D878UV | yes | yes |
 | `uv5r` | Baofeng UV-5RA | yes | yes |
 | `ha1g` | Retevis Ailunce HA1G | yes | yes |
-| `thd75a` | Kenwood TH-D75A | yes | not yet |
+| `thd75a` | Kenwood TH-D75A | yes | yes |
 
 Note the HA1G's amateur transmit unlock, below — it is not part of the codeplug.
 
-The TH-D75A reads, decodes and builds; writing is held back until its upload protocol has
-been captured rather than guessed. It is also the first radio here with **D-Star** and no
-DMR, the first tri-band one, and the first whose transmit power is not part of a memory
-channel — see below.
+The TH-D75A is the first radio here with **D-Star** and no DMR, the first tri-band one, and
+the first with limits its memory records simply cannot hold — see below.
 
 ## Install
 
