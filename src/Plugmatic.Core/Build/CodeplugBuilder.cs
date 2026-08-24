@@ -111,6 +111,15 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 }
                 contactName = EnsureUserContact(plug, uc, caps.MaxNameLength, notes);
             }
+            if (caps.HasBuiltInWeatherChannels
+                && CodeplugValidator.NoaaFrequenciesHz.Contains(uc.Rx.Hz))
+            {
+                notes.Add($"User channel '{uc.Name}' is a NOAA weather frequency and " +
+                          $"{caps.Model} has its own permanent, receive-only weather group; " +
+                          "skipped in favour of that. This radio cannot mark a memory " +
+                          "receive-only, so a weather memory here would be transmittable.");
+                continue;
+            }
             var ch = UserChannelSet.Materialise(uc, caps, contactName);
             if (ch is DigitalChannel dch && dch.RxGroupListName is null)
                 dch.RxGroupListName = plug.RxGroupLists.FirstOrDefault()?.Name;
@@ -374,7 +383,16 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         }
 
         // ---- NOAA (D10, I4 by construction) ----
-        if (profile.Noaa)
+        // A radio with its own permanent weather channels gets none from plugmatic. On the
+        // TH-D75A that is not tidiness: it has no transmit-inhibit field, so a *generated*
+        // NOAA memory on a unit with the extended-transmit modification would be a weather
+        // channel the operator could key. Its built-in Weather group cannot transmit at all,
+        // which removes the hazard rather than describing it.
+        if (profile.Noaa && caps.HasBuiltInWeatherChannels)
+            notes.Add($"NOAA channels are not generated for {caps.Model}: it has its own " +
+                      "permanent weather group, which is receive-only and always present. " +
+                      "Use that rather than a memory channel.");
+        else if (profile.Noaa)
         {
             var wxZone = GetZone(zones, CodeplugValidator.NoaaZoneName, caps.MaxNameLength);
             foreach (var (name, mhz) in NoaaChannels)

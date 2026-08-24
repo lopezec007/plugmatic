@@ -97,6 +97,23 @@ public sealed record RadioCapabilities(
     public bool ZoneMembersAreOrdered { get; init; } = true;
 
     /// <summary>
+    /// True where the radio has its own permanent weather channels, outside the codeplug and
+    /// receive-only by construction.
+    ///
+    /// The TH-D75A does: a fixed `Weather` group sitting past the 30 user groups, which the
+    /// operator cannot reassign and which never transmits. plugmatic generates **no NOAA
+    /// channels and no NOAA zone** for such a radio, and this is the better answer rather than
+    /// merely a tidier one — that radio has no transmit-inhibit field
+    /// (<see cref="SupportsTransmitInhibit"/>), so a generated NOAA memory on a unit with the
+    /// extended-transmit modification would be a weather channel the operator could key. Not
+    /// generating it removes the hazard instead of describing it.
+    ///
+    /// Channels on NOAA frequencies are skipped from an operator's own channel file too, for
+    /// the same reason and with a note pointing at the radio's own group. [thd75a-format.md §4.9]
+    /// </summary>
+    public bool HasBuiltInWeatherChannels { get; init; }
+
+    /// <summary>
     /// True where a memory channel can be marked receive-only in the codeplug.
     ///
     /// False on the TH-D75A, whose 40-byte memory record has no transmit-inhibit field: the

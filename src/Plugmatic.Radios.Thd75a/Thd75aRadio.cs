@@ -88,23 +88,25 @@ public sealed class Thd75aRadio : IRadioDefinition
     /// Two things this radio's memory record cannot hold, both of which plugmatic normally
     /// enforces and here can only report.
     ///
-    /// **Power** is per band, not per channel — the PWR key, not part of a codeplug — so the
-    /// usual 0.5 W cap on the 467 MHz GMRS interstitials cannot be programmed.
+    /// **Receive-only** does not exist as a field, so a channel plugmatic marks as
+    /// non-transmitting is programmed as an ordinary one. The case that would have mattered
+    /// most — NOAA weather, receive-only under I4 — is closed a better way: this radio has its
+    /// own permanent weather group that cannot transmit, so plugmatic generates no weather
+    /// memories at all (see <see cref="Core.Model.RadioCapabilities.HasBuiltInWeatherChannels"/>).
+    /// What remains is an operator's own receive-only channel, which the radio cannot honour.
     ///
-    /// **Receive-only** does not exist as a field, so I4's "NOAA never transmits" cannot be
-    /// carried by the codeplug at all. On a stock radio that is moot: 162 MHz is outside
-    /// 144-148 and the hardware refuses. On a unit with the extended-transmit modification it
-    /// is not moot, and it is the more serious of the two — which is why it is stated first.
-    /// [thd75a-format.md §4.3, §4.8]
+    /// **Power** is per band, not per channel — the PWR key — so the usual 0.5 W cap on the
+    /// 467 MHz GMRS interstitials cannot be programmed.
+    /// [thd75a-format.md §4.3, §4.8, §4.9]
     /// </summary>
     public string? PostWriteNote =>
         "Note: two limits plugmatic normally enforces are not enforceable on this radio,\n" +
         "because its memory records have nowhere to put them.\n" +
         "\n" +
-        "  * **No channel can be marked receive-only.** NOAA weather channels are receive-only\n" +
-        "    by rule and plugmatic marks them so, but the radio has no such field. A stock\n" +
-        "    TH-D75A cannot transmit at 162 MHz anyway; a unit with the extended-transmit\n" +
-        "    modification can. Do not transmit on the NOAA channels.\n" +
+        "  * **No channel can be marked receive-only.** If you keep a listen-only channel in\n" +
+        "    your own channel file, this radio will let you transmit on it. Weather is not\n" +
+        "    affected: plugmatic writes no NOAA memories here, because the radio's own\n" +
+        "    permanent WX group is receive-only and always present — use that.\n" +
         "  * **Power is per band, not per channel** — the PWR key. The 0.5 W cap on the\n" +
         "    467 MHz GMRS interstitials (FRS 8-14) cannot be programmed; set the band to L or\n" +
         "    EL by hand before transmitting on those.";

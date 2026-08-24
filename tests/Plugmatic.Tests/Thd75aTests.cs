@@ -286,8 +286,26 @@ public class Thd75aTests
     }
 
     /// <summary>
-    /// The extended-transmit modification is what turns the missing inhibit field from moot
-    /// into real: it puts 162 MHz inside the transmit range.
+    /// No NOAA memories and no NOAA zone, because the radio has its own permanent weather
+    /// group that cannot transmit. This is what actually closes the hazard the missing
+    /// transmit-inhibit field would otherwise create.
+    /// </summary>
+    [Fact]
+    public void No_noaa_channels_are_generated_because_the_radio_has_its_own()
+    {
+        Assert.True(Codec.Capabilities.HasBuiltInWeatherChannels);
+
+        var plug = Conformance.SamplePlug(Codec.Capabilities);
+        Assert.DoesNotContain(plug.Channels,
+            c => Plugmatic.Core.Validation.CodeplugValidator.NoaaFrequenciesHz.Contains(c.RxFrequency.Hz));
+        Assert.DoesNotContain(plug.Zones,
+            z => z.Name == Plugmatic.Core.Validation.CodeplugValidator.NoaaZoneName);
+    }
+
+    /// <summary>
+    /// The extended-transmit modification is what would have turned the missing inhibit field
+    /// from moot into real — it puts 162 MHz inside the transmit range. That is precisely why
+    /// the weather channels are left to the radio's own group.
     /// </summary>
     [Fact]
     public void The_extended_transmit_mod_brings_noaa_into_transmit_range()

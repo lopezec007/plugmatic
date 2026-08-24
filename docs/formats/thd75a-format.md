@@ -34,19 +34,25 @@ after another, with the radio in use between, differs by 211 bytes across those 
 
 ### 2.1 A one-time reset is not a volatile region
 
-Byte `0x000353` — in what looks like per-band selection state, immediately after the two VFO
-records — is deliberately **not** masked, and the distinction is worth keeping straight.
+The bytes between the VFO records and `0x0003B4` — per-band selection state — are deliberately
+**not** masked, and the distinction is worth keeping straight.
 
-Replacing the codeplug flips it from `01` to `00` once, and `plugmatic write` reports the
-difference. Writing the *same* plug a second time verifies clean. So it is not a region that
-drifts; it is the radio noticing that the memory band A was sitting on has been replaced and
-dropping out of memory mode — correct behaviour, and worth seeing rather than hiding.
+Changing the codeplug's *contents* disturbs a byte or two there once, and `plugmatic write`
+reports it. Two separate writes have done so: `0x000353` flipped `01`→`00` when a full profile
+replaced the operator's own channels, and `0x00038A`-`0x00038B` moved when seven channels were
+removed from that profile. Both times, writing the **same** plug again verified clean. So this
+is not a region that drifts; it is the radio noticing that the memory it was parked on has
+moved or gone, and adjusting — correct behaviour, and worth seeing rather than hiding.
 
-The test that separates the two cases is cheap: **write the same image twice**. A volatile
-region differs both times; a one-time reset differs only on the write that caused it. Masking
-the second kind would suppress exactly the signal that says a codeplug replacement disturbed
-something. (The AnyTone's "No Valid Chan!" bug was this same family of per-slot selection state,
-and there it was *not* reset and had to be repaired by hand.)
+The test that separates the two cases is cheap and should be the first thing tried: **write the
+same image twice**. A volatile region differs both times; a one-time reset differs only on the
+write that caused it. Masking the second kind would suppress exactly the signal that says a
+codeplug replacement disturbed something.
+
+That signal is not hypothetical. The AnyTone's "No Valid Chan!" bug was this same family of
+per-slot selection state — and there the radio did *not* reset it, so a stale index survived
+into a new codeplug and locked the menu out. This radio cleaning up after itself is the good
+outcome, and the warning is how you know it happened.
 
 ## 3. Tables
 
@@ -285,14 +291,33 @@ The record has no transmit-inhibit field. All 40 bytes are accounted for, the ra
 report has no field that varies with it, and CHIRP's driver offers no `off` duplex for this
 model — its convention for exactly this.
 
-The consequence is **I4**. NOAA weather channels are receive-only by rule, and plugmatic marks
-them so in the IR; the radio has nowhere to put it. On a stock TH-D75A that is moot, because
-162 MHz is outside its 144-148 MHz transmit range and the hardware refuses. On a unit with the
-extended-transmit modification (§4.1.1) it is **not moot** — that reaches 136-174 MHz.
+The consequence would have been **I4**. NOAA weather channels are receive-only by rule, and on
+a stock TH-D75A that holds by accident — 162 MHz is outside its 144-148 MHz transmit range and
+the hardware refuses. On a unit with the extended-transmit modification (§4.1.1) it does not:
+that reaches 136-174 MHz, so a generated weather memory would be one the operator could key.
 
-`SupportsTransmitInhibit` is false, the conformance checks that would assert it stand down, and
-the radio's `PostWriteNote` names NOAA explicitly. A green validator must not imply a guarantee
-the format cannot provide.
+That case is closed by §4.9 rather than by a warning. What remains is narrower: an operator's
+own listen-only channel, which this radio cannot honour. `SupportsTransmitInhibit` is false, the
+conformance checks that would assert it stand down, and the `PostWriteNote` says so. A green
+validator must not imply a guarantee the format cannot provide.
+
+### 4.9 The radio has its own weather channels, so plugmatic writes none
+
+Past the 30 user groups sits a **fixed `Weather` group** at group index 30 — visible in the
+group-name table at `0x0149E0`, where the user groups default to `GRP-0`…`GRP-29`. The operator
+cannot reassign it, and it never transmits.
+
+plugmatic therefore generates **no NOAA channels and no NOAA zone** for this radio, and skips
+NOAA frequencies from an operator's own channel file too, with a note pointing at the built-in
+group.
+
+This is the better answer rather than merely the tidier one. §4.8 means a generated weather
+memory on a modified unit would be transmittable, and no codeplug field can prevent it. Not
+generating the memory removes the hazard instead of describing it — and the operator loses
+nothing, because the channels are already in the radio and are the ones that cannot key.
+
+`RadioCapabilities.HasBuiltInWeatherChannels` carries this, so the conformance check that
+normally *requires* NOAA channels inverts for such a radio and requires their absence.
 
 ## 5. D-Star
 

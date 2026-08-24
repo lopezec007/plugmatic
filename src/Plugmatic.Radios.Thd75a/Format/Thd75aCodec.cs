@@ -155,6 +155,13 @@ public sealed class Thd75aCodec : IRadioCodec
         // modification it does not, and the operator is told. [format §4.8]
         SupportsTransmitInhibit = false,
 
+        // ...but the weather case, which is what that limitation would otherwise endanger, is
+        // covered by the radio itself: a fixed `Weather` group past the 30 user groups, which
+        // the operator cannot reassign and which never transmits. plugmatic generates no NOAA
+        // channels and no NOAA zone here — removing the hazard rather than describing it.
+        // [format §4.9]
+        HasBuiltInWeatherChannels = true,
+
         // A "zone" here is the radio's memory group, and membership is a per-channel index
         // rather than a list, so members are always in memory order. [format §3.3]
         ZoneMembersAreOrdered = false,

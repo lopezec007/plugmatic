@@ -405,7 +405,15 @@ public class RadioBuildConformance
         var plug = Conformance.SamplePlug(caps);
 
         Assert.Contains(plug.Channels, c => c.RxFrequency == Frequency.FromMHz(462.5625m));  // GMRS 1
-        Assert.Contains(plug.Channels, c => c.RxFrequency == Frequency.FromMHz(162.550m));   // NOAA WX1
+
+        // NOAA, unless the radio already has weather channels of its own. Where it does, the
+        // *absence* is the requirement: those built-in channels cannot transmit, and a
+        // generated memory beside them could — see RadioCapabilities.HasBuiltInWeatherChannels.
+        if (caps.HasBuiltInWeatherChannels)
+            Assert.DoesNotContain(plug.Channels,
+                c => CodeplugValidator.NoaaFrequenciesHz.Contains(c.RxFrequency.Hz));
+        else
+            Assert.Contains(plug.Channels, c => c.RxFrequency == Frequency.FromMHz(162.550m));   // NOAA WX1
         foreach (var f in HamCallingFrequencies.For(caps))
             Assert.Contains(plug.Channels, c => c.RxFrequency == Frequency.FromMHz(f.MHz));
     }
