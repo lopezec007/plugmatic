@@ -32,6 +32,22 @@ APRS stations heard on the air, both around `0x015000`. **They need no mask**, b
 inside the 14.2% of the image that nothing ever writes (protocol §6.3). A read taken 25 minutes
 after another, with the radio in use between, differs by 211 bytes across those and the VFO.
 
+### 2.1 A one-time reset is not a volatile region
+
+Byte `0x000353` — in what looks like per-band selection state, immediately after the two VFO
+records — is deliberately **not** masked, and the distinction is worth keeping straight.
+
+Replacing the codeplug flips it from `01` to `00` once, and `plugmatic write` reports the
+difference. Writing the *same* plug a second time verifies clean. So it is not a region that
+drifts; it is the radio noticing that the memory band A was sitting on has been replaced and
+dropping out of memory mode — correct behaviour, and worth seeing rather than hiding.
+
+The test that separates the two cases is cheap: **write the same image twice**. A volatile
+region differs both times; a one-time reset differs only on the write that caused it. Masking
+the second kind would suppress exactly the signal that says a codeplug replacement disturbed
+something. (The AnyTone's "No Valid Chan!" bug was this same family of per-slot selection state,
+and there it was *not* reset and had to be repaired by hand.)
+
 ## 3. Tables
 
 | Table | Base | Stride | Count |
