@@ -30,3 +30,7 @@ __pycache__/
 # ...but the bring-up test fixture is project source, not config. The add-radio skill names
 # it by path, so a copy that exists only on one machine makes that reference a lie.
 !profiles/new-radio-tests.yaml
+
+# Same for the annotated template: the README links to it as the thing you copy to start
+# a profile, and it holds no operator data of its own.
+!profiles/template.yaml

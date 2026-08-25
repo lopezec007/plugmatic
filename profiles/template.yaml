@@ -1,0 +1,118 @@
+# plugmatic build profile — annotated template.
+#
+# Copy this to ~/Plugmatic/config/profiles/<name>.yaml, edit, and build with:
+#
+#     plugmatic build --location 80525 --profile <name>
+#
+# A profile named `colorado-default` is picked up with no --profile at all, so naming your
+# own copy that makes it the default for every build.
+#
+# Profile settings are parsed leniently — an unknown key here is ignored — but the
+# `channels:` section at the bottom is strict, and a misspelled key there is an error.
+
+name: template
+
+# ---------------------------------------------------------------- search area
+radiusMi: 60                 # miles, despite the km-friendly --radius flag. 60 mi = 96.6 km.
+                             # `--radius 100km` / `--radius 60mi` overrides this per build.
+maxChannels: 1000            # hard cap on generated channels
+
+# ---------------------------------------------------------------- what to generate
+analogHam: true              # FM repeaters from RepeaterBook
+digitalHam: true             # DMR repeaters from RadioID.net
+dStarHam: true               # D-Star repeaters, one channel each. Independent of digitalHam:
+                             # the two modes share no hardware. Radios without D-Star ignore it.
+gmrs: true                   # GMRS 1-22 + GMRS repeaters. RX-only unless `config gmrs-tx enable`
+noaa: true                   # NOAA WX zone, always RX-only
+hamCalling: true             # national calling frequencies, band by band, in their own zone.
+                             # Each radio gets only the ones it can transmit on in the mode
+                             # the band plan calls for.
+
+# ---------------------------------------------------------------- naming and zones
+nameStyle: callsign          # callsign ("W0ABC Colorado") | frequency ("775 Colorado")
+namingTemplate: "{khz} {call}"   # tokens: {call} {city} {mhz} {khz}. Must fit 16 chars.
+zoneStrategy: by-town        # by-town | by-repeater | by-network
+
+# ---------------------------------------------------------------- analog receive
+rxTone: none                 # none = carrier squelch (default) | downlink = decode the
+                             # repeater's published downlink tone where it publishes one.
+                             # `none` is the safe default: a wrong RX tone fails silently by
+                             # leaving the channel deaf, while a wrong TX tone fails loudly.
+
+# ---------------------------------------------------------------- DMR
+maxTalkgroupsPerRepeater: 8  # caps talkgroup fan-out per repeater
+
+talkgroups:                  # slot is the preference used when a repeater publishes no hint
+  - { name: Local 2, id: 2, slot: 2 }
+  - { name: Colorado, id: 3108, slot: 1 }
+  - { name: TAC 310, id: 310, slot: 1 }
+  - { name: Parrot, id: 9990, private: true, slot: 2 }
+
+# ---------------------------------------------------------------- your own channels
+# Merged on top of everything generated above. Zones merge by name, so `zone: GMRS` lands
+# with the standard GMRS 1-22 rather than in a second zone beside it.
+channels:
+
+  # Plain simplex. Only name, rx, radios and zone are required.
+  - name: 2m Calling
+    shortName: 2mCall        # used where `name` is too wide for the display (UV-5RA shows 7)
+    rx: 146.520
+    radios: [all]
+    zone: Personal
+
+  # Analog repeater: an offset instead of an explicit tx, and different tones each way.
+  - name: Club Repeater
+    shortName: CLUB
+    rx: 447.775
+    offset: -5 MHz           # or give `tx:` outright; giving both is allowed only if they agree
+    tone:
+      tx: { type: ctcss, tone: 103.5 }
+      rx: { type: ctcss, tone: 100.0 }
+    power: high              # extralow | low | medium | high | turbo (clamped down if absent)
+    bandwidth: narrow        # wide (25 kHz, default) | narrow (12.5 kHz)
+    radios: [all]
+    zone: Personal
+
+  # DMR. The dmr: block replaces the tone: block, and everything in it is required.
+  - name: KB0VGD Local
+    rx: 447.325
+    offset: -5 MHz
+    dmr:
+      colorCode: 1
+      timeSlot: 2
+      talkgroup: { name: Local 2, id: 2, type: group }   # group (default) | private
+    radios: [d878uv, dm32uv]      # naming radios makes an incompatibility an error, not a skip
+    zone: Fort Collins            # joins the generated Fort Collins zone
+
+  # GMRS with DCS tones, merged into the standard GMRS zone.
+  - name: Family GMRS
+    shortName: FAM
+    rx: 462.7125
+    txTone: D263N            # shorthand spelling; DCS codes are octal, so no 8 or 9
+    rxTone: D263N
+    power: high
+    bandwidth: wide
+    radios: [all]
+    zone: GMRS
+
+  # Receive-only, and not FM: a shortwave time signal. `txEnabled: false` is honoured by
+  # every codec, and a radio that cannot represent it is skipped rather than left able to key.
+  - name: WWV 10 MHz
+    shortName: WWV 10
+    rx: 10
+    modulation: am           # fm (default) | am | usb | lsb | cw
+    bandwidth: wide
+    power: extralow
+    txEnabled: false
+    radios: [thd75a]         # the only radio here that receives it
+    zone: NIST
+
+  # Odd split, explicit squelch and admit criteria.
+  - name: Odd Split
+    shortName: OddSpl
+    rx: 147.510
+    tx: 147.555
+    squelch: 3               # 0-15, default 3
+    admit: channel-free      # always (default) | channel-free | tone
+    radios: [all]
+    zone: Personal
