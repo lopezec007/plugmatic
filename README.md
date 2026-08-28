@@ -33,7 +33,10 @@ plugmatic is built with .NET 10 (LTS). You need the **SDK**, not just the runtim
 **Linux.** Ubuntu 24.04 and newer carry it in their own feed:
 
 ```sh
-sudo apt-get update && sudo apt-get install -y dotnet-sdk-10.0
+wget https://packages.microsoft.com/config/debian/13/packages-microsoft-prod.deb -O packages-microsoft-prod.deb
+sudo dpkg -i packages-microsoft-prod.deb
+rm packages-microsoft-prod.deb
+sudo apt update && sudo apt install -y dotnet-sdk-10.0
 ```
 
 On Ubuntu 22.04, add the backports PPA first (`sudo add-apt-repository ppa:dotnet/backports`).
@@ -100,6 +103,15 @@ still found:
 ```sh
 mkdir -p ~/.local/bin
 ln -s "$PWD/src/Plugmatic.Cli/bin/Release/net10.0/linux-x64/publish/plugmatic" ~/.local/bin/plugmatic
+```
+
+That same `DllNotFoundException` also appears when the sidecars are missing from `publish/`
+itself, which happens if the publish ran with different flags than the ones above. The error
+names the directory it searched — check it, and if `libe_sqlite3.so` is not there, re-run the
+publish command exactly as written rather than copying files in by hand:
+
+```sh
+ls src/Plugmatic.Cli/bin/Release/net10.0/linux-x64/publish/   # expect libe_sqlite3.so here
 ```
 
 If `plugmatic` is still not found, `~/.local/bin` is probably not on your PATH. On Debian and
