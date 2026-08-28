@@ -15,7 +15,9 @@ public static class WriteCommand
         var port = new Option<string?>("--port") { Description = "Serial port" };
         var plug = new Option<string?>("--plug") { Description = "generated.yaml (or a run dir containing one)" };
         var image = new Option<string?>("--image") { Description = "Raw image (.bin) to restore" };
-        var yes = new Option<bool>("--yes", "-y") { Description = "Skip the confirmation prompt" };
+        // Still accepted, and now a no-op: writes no longer prompt, because pausing mid-session
+        // drops the radio out of programming mode. Kept so existing commands keep parsing.
+        var yes = new Option<bool>("--yes", "-y") { Description = "No-op; writes no longer prompt" };
 
         var cmd = new Command("write", "Program the radio (always reads and archives the current codeplug first)");
         foreach (var o in new Option[] { radio, port, plug, image, yes }) cmd.Options.Add(o);
@@ -37,7 +39,7 @@ public static class WriteCommand
                         $"plugmatic read --radio {def.Model}", 1);
 
                 var source = LoadSource(def, pr.GetValue(plug), pr.GetValue(image));
-                return await WriteFlow.RunAsync(def, new RunManager(), pr.GetValue(port), source, pr.GetValue(yes), ct);
+                return await WriteFlow.RunAsync(def, new RunManager(), pr.GetValue(port), source, ct);
             }
             catch (CliError e) { Console.Error.WriteLine(e.Message); return e.ExitCode; }
         });

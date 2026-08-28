@@ -178,6 +178,17 @@ public sealed class Dm32uvProtocol : IRadioProtocol
                 $"0x{_identity.CodeplugMemoryStart:X6}-0x{_identity.CodeplugMemoryEnd:X6}. Refusing.");
 
         await EnterProgramModeAsync(link, ct);
+
+        // Drop anything already buffered before the frame goes out. A block write is a strict
+        // request/response with no pipelining, so the buffer is empty here in the normal case
+        // and anything in it is stale by definition — read as this block's ACK, it fails the
+        // write on a frame the radio may well have programmed. Hygiene, not a cure: when this
+        // was added on 2026-08-28 for a stale 0x48, draining only changed the error to "no ACK
+        // within 5 s", because the radio had left programming mode during the idle wait that
+        // put the byte there. Removing that wait was the fix; this keeps a stale byte from
+        // being mistaken for an answer if one ever arrives another way.
+        link.DiscardInput();
+
         var frame = new byte[6 + Dm32Image.BlockSize];
         frame[0] = (byte)'W';
         frame[1] = (byte)address; frame[2] = (byte)(address >> 8); frame[3] = (byte)(address >> 16);

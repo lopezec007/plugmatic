@@ -35,6 +35,14 @@ public sealed class FakeRadio : ISerialLink
     public bool ShortReadResponses { get; set; }
     private int _writeFrames;
 
+    /// <summary>
+    /// Put an unsolicited byte in the host's input buffer, as a real DP570UV did on
+    /// 2026-08-28 while the operator sat at the write confirmation prompt. Whatever emitted
+    /// it, the host read it as the next block write's ACK and failed a frame the radio had
+    /// already programmed. [protocol §6.2]
+    /// </summary>
+    public void EmitUnsolicited(byte value) => _toHost.Enqueue(value);
+
     public List<string> Log { get; } = [];
 
     /// <summary>Scatter a virtual image into physical flash (simulates the radio's dynamic allocation).</summary>

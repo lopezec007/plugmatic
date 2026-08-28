@@ -130,6 +130,25 @@ public class ProtocolTests
     }
 
     [Fact]
+    public async Task Stale_input_byte_does_not_fail_the_next_write()
+    {
+        // Regression, 2026-08-28: an interactive write held the port open at the confirmation
+        // prompt, the radio put a byte in the buffer during the wait, and the first block came
+        // back "unexpected 0x48" — the stale byte read as that block's ACK. The frame itself was
+        // correct and the radio programmed it. Writes drain the buffer before sending. [§6.2]
+        var radio = LoadedRadio();
+        var proto = FastProtocol();
+        await proto.IdentifyAsync(radio, CancellationToken.None);
+        var image = await proto.ReadImageAsync(radio, null, CancellationToken.None);
+
+        radio.EmitUnsolicited(0x48);      // the byte the real DP570UV sent
+
+        await proto.WriteImageAsync(radio, image, null, null, CancellationToken.None);
+        var cmp = Dm32uvCodec.Instance.Compare(image, radio.VirtualImage());
+        Assert.True(cmp.Equal, string.Join("\n", cmp.Differences));
+    }
+
+    [Fact]
     public async Task Mid_write_timeout_aborts_without_retrying_writes()
     {
         var radio = LoadedRadio();

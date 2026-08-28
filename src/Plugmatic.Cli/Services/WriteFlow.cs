@@ -17,7 +17,7 @@ public static class WriteFlow
     private static readonly TimeSpan ReopenTimeout = TimeSpan.FromSeconds(30);
 
     public static async Task<int> RunAsync(
-        IRadioDefinition radio, IRunManager runs, string? portOption, Source source, bool assumeYes,
+        IRadioDefinition radio, IRunManager runs, string? portOption, Source source,
         CancellationToken ct)
     {
         var codec = radio.Codec;
@@ -124,21 +124,18 @@ public static class WriteFlow
             run.WriteArtifact("generated.bin", generated);
             if (source.Ir is not null) run.WriteArtifact("generated.yaml", IrYaml.Serialize(source.Ir));
 
-            // 3. Summary diff + confirmation.
+            // 3. Summary diff. There is deliberately no confirmation prompt here: the pre-write
+            // read leaves the radio in programming mode, and it drops out of that mode after a
+            // few seconds idle. Waiting on a human in the middle of an open session is therefore
+            // a write that fails — observed 2026-08-28, where 8.8 s at the prompt left the radio
+            // silent to a correct write frame, while every write that skipped the prompt reached
+            // the first block within 350 ms and was acked in ~540 ms. The guarantees that matter
+            // are structural and still hold: the same-run pre-write backup, the model match, the
+            // round-trip gate, the I8 bounds check, and the post-write read-back compare.
             var genIr = codec.Decode(generated);
             Console.WriteLine();
             Console.WriteLine($"About to write ({source.Label}):");
             Console.WriteLine(DiffSummary(preIr, genIr));
-            if (!assumeYes)
-            {
-                Console.Write("Proceed with write? [y/N] ");
-                if (!string.Equals(Console.ReadLine()?.Trim(), "y", StringComparison.OrdinalIgnoreCase))
-                {
-                    outcome = RunOutcome.Aborted;
-                    Console.WriteLine("Aborted; nothing written.");
-                    return 1;
-                }
-            }
 
             // 4. Write (I1: pre-write artifact validated here, same run).
             var writeSession = await BeginAsync();

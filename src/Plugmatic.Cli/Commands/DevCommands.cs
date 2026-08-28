@@ -657,7 +657,7 @@ public static class DevCommands
                     "general use.\nThe full write flow still applies: a fresh pre-write backup is " +
                     "taken first, and the result is read back and verified.");
             var source = WriteCommand.LoadSource(radio, pr.GetValue(plug), null);
-            return await WriteFlow.RunAsync(radio, new RunManager(), pr.GetValue(port), source, pr.GetValue(yes), ct);
+            return await WriteFlow.RunAsync(radio, new RunManager(), pr.GetValue(port), source, ct);
         });
         return cmd;
     }
@@ -679,7 +679,7 @@ public static class DevCommands
                 ?? throw new CliError($"No read.bin/dump.bin/pre-write.bin in {dir}.", 1);
             Console.WriteLine($"No-op writeback of {bin}");
             var source = new WriteFlow.Source(null, File.ReadAllBytes(bin), $"writeback {Path.GetFileName(bin)}");
-            return await WriteFlow.RunAsync(radio, new RunManager(), pr.GetValue(port), source, pr.GetValue(yes), ct);
+            return await WriteFlow.RunAsync(radio, new RunManager(), pr.GetValue(port), source, ct);
         });
         return cmd;
     }
