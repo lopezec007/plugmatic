@@ -28,6 +28,25 @@ public sealed class Repeater
     public required Frequency Input { get; set; }
     public RepeaterMode Mode { get; set; } = RepeaterMode.Fm;
 
+    /// <summary>
+    /// Why this repeater's <see cref="Input"/> cannot be trusted, or null when it can.
+    ///
+    /// The input is the one field in this record that decides where the radio *transmits*, and
+    /// it is also the least reliable thing the providers carry: RadioID's offset is free text
+    /// typed by the repeater's owner, and a Colorado row in every twenty is in the wrong units,
+    /// the wrong sign, or simply wrong. A repeater carrying this is still worth reporting —
+    /// the operator may know the machine and can add it by hand — but nothing may generate a
+    /// transmit-enabled channel from it. [see RepeaterOffset]
+    /// </summary>
+    public string? InputProblem { get; set; }
+
+    /// <summary>
+    /// How <see cref="Input"/> was arrived at, when the source's own value needed interpreting
+    /// to be usable — a kHz offset written as MHz, so far. Always surfaced: a silent correction
+    /// to a transmit frequency is exactly the kind of help nobody asked for.
+    /// </summary>
+    public string? InputNote { get; set; }
+
     public bool HasFm => Mode.HasFlag(RepeaterMode.Fm);
     public bool HasDmr => Mode.HasFlag(RepeaterMode.Dmr);
     public bool HasDStar => Mode.HasFlag(RepeaterMode.DStar);

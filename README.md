@@ -508,6 +508,38 @@ DPAPI-encrypted under your user profile.
   today carries `scopes: []`. Setting it identifies you to BrandMeister; it does not
   unlock anything. Static talkgroups work without it.
 
+### When a repeater does not make it into the plug
+
+Two different things get reported, and the difference is worth reading:
+
+```
+note: W0SKY 927.975000: its input 902.037500 is a valid pair, but outside this radio's
+      transmit bands (136-174, 400-480 MHz); skipped. The source is fine — the radio has
+      no transmitter in that band.
+unusable W1VAN 146.200000: the source's offset '-25.000' puts the input at 121.200000 MHz,
+      outside the 2 m band its output is in.
+```
+
+The first is a 33 cm machine on a dual-band handheld: nothing is wrong and nothing can be
+fixed. The second is a listing whose offset field is simply wrong — plugmatic will not invent
+a transmit frequency for it, so nothing is programmed and you can add the channel by hand
+(with your own `offset:`) if you know the machine.
+
+RadioID's offset field is free text typed by each repeater's owner, and roughly one Colorado
+row in twenty is in the wrong units, the wrong sign, or nonsense. plugmatic reinterprets
+exactly one case — a bare `+600` on 2 m, which is kHz written where MHz was meant — and only
+when the kHz reading lands on that band's standard split. It says so when it does:
+
+```
+note: W1VAN 147.165000: the source's offset '+600' is kHz, not MHz; read as +0.600 MHz,
+      giving an input of 147.765000. Check it against the repeater's own listing before you
+      transmit.
+```
+
+Everything else is refused rather than repaired. `-5.000` on a 2 m output would read as a
+5 kHz split — in band, plausible-looking and wrong — and that is precisely the kind of number
+nobody should transmit on because a program guessed it.
+
 ## Safety model
 
 - Writes are impossible without a same-run fresh backup (`pre-write.bin`).

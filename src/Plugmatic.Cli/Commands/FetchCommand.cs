@@ -112,10 +112,23 @@ public static class FetchCommand
         Console.WriteLine();
         Console.WriteLine($"{"Callsign",-10} {"Output",10} {"Input",10} {"Mode",-9} {"CC",2} {"Tone",-7} {"Dist",7}  City (sources)");
         foreach (var r in repeaters)
-            Console.WriteLine($"{r.Callsign,-10} {r.Output,10} {r.Input,10} {ModeText(r),-9} " +
+            // An input the source got wrong is shown as '?' rather than as a number. Printing
+            // the value we could not trust, in the column the operator reads as "where this
+            // transmits", is how a data problem becomes a transmit problem.
+            Console.WriteLine($"{r.Callsign,-10} {r.Output,10} {(r.InputProblem is null ? r.Input.ToString() : "?"),10} " +
+                              $"{ModeText(r),-9} " +
                               $"{r.ColorCode?.ToString() ?? "-",2} {r.UplinkTone,-7} {r.DistanceKm,6:0.0}km" +
                               $"  {r.City} ({string.Join("+", r.Sources)})");
         Console.WriteLine($"\n{repeaters.Count} repeaters.");
+
+        foreach (var r in repeaters.Where(r => r.InputNote is not null))
+            Console.WriteLine($"note:    {r.Callsign} {r.Output}: {r.InputNote}, giving an input of {r.Input}.");
+        var broken = repeaters.Where(r => r.InputProblem is not null).ToList();
+        foreach (var r in broken)
+            Console.WriteLine($"unusable {r.Callsign} {r.Output}: {r.InputProblem}.");
+        if (broken.Count > 0)
+            Console.WriteLine($"{broken.Count} of {repeaters.Count} have no usable input frequency and are " +
+                              "not programmed. The listing is the source's; the repeater may be fine.");
     }
 
     private static string ModeText(Repeater r)

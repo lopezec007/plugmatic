@@ -155,13 +155,42 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         int repeaterBudget = Math.Max(0, budget - fixedChannels);
         bool RepeaterRoom() => plug.Channels.Count < repeaterBudget;
 
-        // Provider data sometimes carries corrupt offsets (e.g. +600 MHz); a repeater whose
-        // input we cannot transmit on is skipped with a note — never silently.
+        // A repeater this radio cannot key is skipped with a note — never silently. Which
+        // note matters: the two reasons look identical in the output and are nothing alike.
+        //
+        //   * The source's input is unusable. That is a data problem, and the operator can
+        //     only work around it (by hand, in their own channel file) once they know.
+        //   * The pair is perfectly good and this radio has no transmitter in that band — a
+        //     33 cm machine on a dual-band handheld. Nothing is wrong and nothing can be
+        //     fixed; saying "bad source offset?" here sends the operator hunting a bug that
+        //     does not exist, which is what the old single note did.
+        //
+        // A repeater carrying FM and DMR passes through here once per mode, so each is said
+        // once — the notes are for the operator, not a tally of the loops.
+        var inputNoted = new HashSet<Repeater>();
         bool UsableInput(Repeater r)
         {
-            if (caps.InBand(r.Input)) return true;
-            notes.Add($"{r.Callsign} {r.Output}: input {r.Input} outside radio TX bands (bad source offset?); skipped.");
-            return false;
+            if (r.InputProblem is { } problem)
+            {
+                if (inputNoted.Add(r))
+                    notes.Add($"{r.Callsign} {r.Output}: {problem}; skipped. Nothing is programmed " +
+                              "for it, because the transmit frequency would be a guess.");
+                return false;
+            }
+            if (!caps.InBand(r.Input))
+            {
+                if (inputNoted.Add(r))
+                    notes.Add($"{r.Callsign} {r.Output}: its input {r.Input} is a valid pair, but " +
+                              $"outside this radio's transmit bands ({caps.TxBandSummary}); skipped. " +
+                              "The source is fine — the radio has no transmitter in that band.");
+                return false;
+            }
+            // A correction to a transmit frequency is never applied quietly, even a
+            // well-founded one: the operator is the one who will key it.
+            if (r.InputNote is { } note && inputNoted.Add(r))
+                notes.Add($"{r.Callsign} {r.Output}: {note}, giving an input of {r.Input}. " +
+                          "Check it against the repeater's own listing before you transmit.");
+            return true;
         }
 
         // ---- Ham analog ----

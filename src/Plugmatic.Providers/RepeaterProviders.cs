@@ -140,6 +140,12 @@ public static class RepeaterBook
                 Callsign = (s("Callsign") ?? "?").Trim(),
                 Output = output,
                 Input = input,
+                // This export states an input rather than an offset and has been coherent in
+                // every row we have looked at. Checked anyway, by the same rule: the cost is
+                // one comparison and the failure it catches transmits. GMRS rows are checked
+                // too and simply never consulted — the builder derives a GMRS repeater's input
+                // from the +5 MHz the service defines, not from this field.
+                InputProblem = RepeaterOffset.ProblemWithPair(output, input),
                 Service = gmrs ? RepeaterService.Gmrs : RepeaterService.Ham,
                 City = s("Nearest City"),
                 State = s("State"),
@@ -220,12 +226,16 @@ public static class RadioIdNet
             if (status is not null && !status.StartsWith("on", StringComparison.OrdinalIgnoreCase))
                 continue;
             var output = Frequency.FromMHz(mhz);
-            decimal.TryParse(row["offset"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var offset);
+            // `offset` is owner-typed free text, nominally MHz and frequently not. Adding it
+            // as MHz is what turned a 600 kHz repeater into a transmit frequency 600 MHz up.
+            var input = RepeaterOffset.Resolve(output, row["offset"]?.ToString());
             var rep = new Repeater
             {
                 Callsign = row["callsign"]?.ToString().Trim() ?? "?",
                 Output = output,
-                Input = Frequency.FromMHz(mhz + offset),
+                Input = input.Input,
+                InputNote = input.Note,
+                InputProblem = input.Problem,
                 Mode = RepeaterMode.Dmr,
                 City = row["city"]?.ToString(),
                 State = row["state"]?.ToString(),
@@ -315,6 +325,15 @@ public static class RepeaterMerge
             }
             match.ColorCode ??= extra.ColorCode;
             match.DmrId ??= extra.DmrId;
+            // A source that got the input wrong should not cost the repeater when the other
+            // source has a coherent pair. Only ever in that direction: a usable input is never
+            // replaced, so RepeaterBook's stated input keeps beating RadioID's typed offset.
+            if (match.InputProblem is not null && extra.InputProblem is null)
+            {
+                match.Input = extra.Input;
+                match.InputNote = extra.InputNote;
+                match.InputProblem = null;
+            }
             // Modes are a set, so a second source adds what it knows rather than replacing.
             match.Mode |= extra.Mode;
             if (match.Lat == 0) { match.Lat = extra.Lat; match.Lon = extra.Lon; }

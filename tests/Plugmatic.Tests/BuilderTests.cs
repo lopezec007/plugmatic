@@ -180,6 +180,73 @@ public class BuilderTests
         Assert.Empty(CodeplugValidator.Validate(plug, Caps));
     }
 
+    // ------------------------------------------------- inputs the radio or the source cannot use
+
+    private static BuildResult BuildOnly(params Repeater[] repeaters) =>
+        new CodeplugBuilder(Caps, new GeneralSettings { RadioId = 1, Callsign = "T" })
+            .Build(repeaters, BuildProfile.ColoradoDefault(), new GmrsPolicy(false, null));
+
+    private static Repeater Rep(string callsign, decimal outMHz, decimal inMHz,
+                                RepeaterMode mode = RepeaterMode.Fm,
+                                string? problem = null, string? note = null) => new()
+    {
+        Callsign = callsign, Output = Frequency.FromMHz(outMHz), Input = Frequency.FromMHz(inMHz),
+        Mode = mode, InputProblem = problem, InputNote = note,
+        City = "Fort Collins", Lat = 40.57, Lon = -105.09, DistanceKm = 5,
+    };
+
+    /// <summary>
+    /// Two skips that look the same in the output and are nothing alike: one is the source's
+    /// fault and one is the radio's shape. Telling the operator "bad source offset?" about a
+    /// perfectly good 33 cm pair sends them hunting a bug that is not there.
+    /// </summary>
+    [Fact]
+    public void A_broken_input_and_an_out_of_band_one_are_reported_as_different_things()
+    {
+        var broken = BuildOnly(Rep("W1VAN", 146.200m, 121.200m,
+            problem: "the source's offset '-25.000' puts the input outside the 2 m band"));
+        var note = Assert.Single(broken.Notes, n => n.StartsWith("W1VAN"));
+        Assert.Contains("-25.000", note);
+        Assert.DoesNotContain("transmit bands", note);
+        Assert.Null(broken.Codeplug.FindChannel("W1VAN"));
+
+        // A 33 cm repeater on a dual-band radio: correct data, no transmitter.
+        var outOfBand = BuildOnly(Rep("W0SKY", 927.975m, 902.0375m));
+        var note2 = Assert.Single(outOfBand.Notes, n => n.StartsWith("W0SKY"));
+        Assert.Contains(Caps.TxBandSummary, note2);
+        Assert.Contains("source is fine", note2);
+        Assert.Null(outOfBand.Codeplug.FindChannel("W0SKY"));
+    }
+
+    /// <summary>
+    /// The notes are for the operator, not a tally of the builder's loops: a machine carrying
+    /// FM and DMR walks the skip path twice and is worth saying once.
+    /// </summary>
+    [Fact]
+    public void A_repeater_that_does_two_modes_is_skipped_once_and_said_once()
+    {
+        var result = BuildOnly(Rep("N0SZ", 445.0125m, 450.0125m, RepeaterMode.FmAndDmr,
+            problem: "the source's offset '+5.000' puts the input outside the 70 cm band"));
+        Assert.Single(result.Notes, n => n.StartsWith("N0SZ"));
+    }
+
+    /// <summary>
+    /// A rescued offset is programmed — that is the point of rescuing it — and still said out
+    /// loud, because plugmatic moved a transmit frequency the source had wrong.
+    /// </summary>
+    [Fact]
+    public void A_reinterpreted_offset_is_programmed_and_reported()
+    {
+        var result = BuildOnly(Rep("W1VAN", 147.165m, 147.765m,
+            note: "the source's offset '+600' is kHz, not MHz; read as +0.600 MHz"));
+
+        var ch = Assert.IsType<AnalogChannel>(result.Codeplug.FindChannel("W1VAN"));
+        Assert.Equal(Frequency.FromMHz(147.765m), ch.TxFrequency);
+        var note = Assert.Single(result.Notes, n => n.StartsWith("W1VAN"));
+        Assert.Contains("kHz", note);
+        Assert.Contains("147.765000", note);
+    }
+
     [Fact]
     public void Scan_lists_generated_per_zone_and_referenced()
     {
