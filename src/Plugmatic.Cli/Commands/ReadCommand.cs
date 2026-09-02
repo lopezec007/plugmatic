@@ -92,12 +92,28 @@ public static class Common
     /// stock claim: it is what the conformance suite checks, and a physical change to one radio
     /// must not rewrite what the project says the model does.
     /// </summary>
-    public static RadioCapabilities CapabilitiesFor(IRadioDefinition radio)
+    public static RadioCapabilities CapabilitiesFor(IRadioDefinition radio) =>
+        WithModification(radio.Codec.Capabilities, radio.ExtendedTransmit,
+                         declared: ExtendedTxStore.Get(radio.Model).Enabled);
+
+    /// <summary>
+    /// The rule itself, with the config lookup lifted out so it can be tested without a
+    /// config file: the *description* travels either way, and only the operator's declaration
+    /// moves the bands.
+    ///
+    /// Carrying the description on an undeclared radio is the point of this split. A build
+    /// that comes out receive-only can then name the modification and where it is written up,
+    /// instead of stopping at "462/467 MHz is outside its transmit bands" — which is true of a
+    /// stock unit and says nothing about what the operator can do about it. `TxBands` still
+    /// moves only on a declaration, because that is the part that is a claim about hardware.
+    /// </summary>
+    public static RadioCapabilities WithModification(
+        RadioCapabilities caps, ExtendedTransmit? mod, bool declared)
     {
-        var caps = radio.Codec.Capabilities;
-        if (radio.ExtendedTransmit is not { } mod) return caps;
-        var (enabled, _) = ExtendedTxStore.Get(radio.Model);
-        return enabled ? caps with { TxBands = mod.TxBands } : caps;
+        if (mod is null) return caps;
+        return declared
+            ? caps with { TxBands = mod.TxBands, AvailableExtendedTransmit = mod }
+            : caps with { AvailableExtendedTransmit = mod };
     }
 
     /// <summary>

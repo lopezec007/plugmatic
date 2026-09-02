@@ -85,8 +85,17 @@ public sealed class Thd75aRadio : IRadioDefinition
     public bool SeparateReadWriteSessions => true;
 
     /// <summary>
+    /// Where the procedure for the extended-transmit modification is written up. Cited twice —
+    /// by <see cref="ExtendedTransmit"/> and by the note printed after a write — so it lives in
+    /// one place rather than being copied and going stale in one of them.
+    /// </summary>
+    private const string ExtendedTxReference =
+        "https://www.worldwidedx.com/threads/kenwood-th-d74-th-d75-extended-transmit-mod.221843/";
+
+    /// <summary>
     /// Two things this radio's memory record cannot hold, both of which plugmatic normally
-    /// enforces and here can only report.
+    /// enforces and here can only report — and one thing the radio itself cannot do until its
+    /// hardware is modified.
     ///
     /// **Receive-only** does not exist as a field, so a channel plugmatic marks as
     /// non-transmitting is programmed as an ordinary one. The case that would have mattered
@@ -97,7 +106,14 @@ public sealed class Thd75aRadio : IRadioDefinition
     ///
     /// **Power** is per band, not per channel — the PWR key — so the usual 0.5 W cap on the
     /// 467 MHz GMRS interstitials cannot be programmed.
-    /// [thd75a-format.md §4.3, §4.8, §4.9]
+    ///
+    /// **GMRS transmit** is the third, and it is the HA1G's situation rather than a format gap:
+    /// a per-unit fact that no codeplug can carry either way. A stock radio has no transmitter
+    /// at 462/467 MHz, so plugmatic writes its GMRS memories receive-only; a unit with the
+    /// extended-transmit modification does, and plugmatic has no way to tell which one is on
+    /// the cable. So it says what the modification is, links the procedure, and names the one
+    /// command that declares it — rather than leaving the operator with a radio that "cannot"
+    /// do something their radio may well do. [thd75a-format.md §4.3, §4.8, §4.9]
     /// </summary>
     public string? PostWriteNote =>
         "Note: two limits plugmatic normally enforces are not enforceable on this radio,\n" +
@@ -109,7 +125,23 @@ public sealed class Thd75aRadio : IRadioDefinition
         "    permanent WX group is receive-only and always present — use that.\n" +
         "  * **Power is per band, not per channel** — the PWR key. The 0.5 W cap on the\n" +
         "    467 MHz GMRS interstitials (FRS 8-14) cannot be programmed; set the band to L or\n" +
-        "    EL by hand before transmitting on those.";
+        "    EL by hand before transmitting on those.\n" +
+        "\n" +
+        "Also: **whether this radio transmits on GMRS is a hardware modification, not a\n" +
+        "codeplug field.** A stock TH-D75A transmits on 144-148 / 222-225 / 430-450 MHz only,\n" +
+        "so plugmatic writes its GMRS memories receive-only — the radio hears them and cannot\n" +
+        "key them. Removing resistor R2 (the MARS/CAP extended-transmit mod) opens\n" +
+        "136-174 / 216-235 / 410-470 MHz and brings GMRS into range:\n" +
+        $"{ExtendedTxReference}\n" +
+        "That is a change to *your* unit, never to the model, so plugmatic does not assume it.\n" +
+        "If you have done it, declare it once and rebuild:\n" +
+        "\n" +
+        // On its own line and unwrapped, because a command broken across two lines is a
+        // command that fails when it is pasted.
+        "    plugmatic config extended-tx enable --radio thd75a\n" +
+        "\n" +
+        "GMRS memories then come out transmit-enabled, subject to `plugmatic config gmrs-tx`\n" +
+        "and to the power warning above.";
 
     /// <summary>
     /// The extended-transmit ("MARS/CAP") modification. A **hardware** change — resistor `R2`
@@ -129,7 +161,7 @@ public sealed class Thd75aRadio : IRadioDefinition
             new BandRange(Frequency.FromMHz(216m), Frequency.FromMHz(235m)),
             new BandRange(Frequency.FromMHz(410m), Frequency.FromMHz(470m)),
         ],
-        Reference: "https://www.worldwidedx.com/threads/kenwood-th-d74-th-d75-extended-transmit-mod.221843/",
+        Reference: ExtendedTxReference,
         Caveat:
         "  Transmitting outside the amateur bands needs the licence for the service in\n" +
         "  question, and this radio is not type-accepted for most of them.\n" +

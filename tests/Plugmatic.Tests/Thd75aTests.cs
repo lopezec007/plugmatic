@@ -1,3 +1,4 @@
+using Plugmatic.Core.Build;
 using Plugmatic.Core.Model;
 using Plugmatic.Core.Validation;
 using Plugmatic.Radios.Thd75a;
@@ -435,6 +436,86 @@ public class Thd75aTests
         Assert.Contains("0.5 W", caveat);
         Assert.Contains("L (0.5 W)", caveat);
         Assert.Contains("EL (0.05 W)", caveat);
+    }
+
+    /// <summary>
+    /// The description reaches the builder on an **undeclared** unit, which is the whole
+    /// point: that is the build whose GMRS comes out receive-only and whose operator has
+    /// somewhere to go. Declaring it is what moves the bands.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_modification_is_described_to_the_builder_either_way(bool declared)
+    {
+        var mod = Thd75aRadio.Instance.ExtendedTransmit!;
+        var caps = Plugmatic.Cli.Commands.Common.WithModification(Codec.Capabilities, mod, declared);
+        var gmrs = Frequency.FromMHz(462.5625m);
+
+        Assert.Same(mod, caps.AvailableExtendedTransmit);
+        Assert.Equal(declared, caps.InBand(gmrs));
+        // Advice is offered only where it would change the answer: once the bands have moved,
+        // there is nothing left to suggest.
+        Assert.Equal(!declared, caps.ModificationWouldReach(gmrs));
+    }
+
+    /// <summary>
+    /// A radio that receives GMRS and cannot transmit there is a stock TH-D75A, not a
+    /// TH-D75A — so the build note says which, and where the modification is written up.
+    /// Without this the operator is told a limit and given no route past it.
+    /// </summary>
+    [Fact]
+    public void The_rx_only_gmrs_note_names_the_modification_and_where_to_read_about_it()
+    {
+        var mod = Thd75aRadio.Instance.ExtendedTransmit!;
+        var caps = Plugmatic.Cli.Commands.Common.WithModification(
+            Codec.Capabilities, mod, declared: false);
+
+        var note = Assert.Single(BuildGmrs(caps, txAcknowledged: true).Notes,
+                                 n => n.StartsWith("GMRS channels are RX-only"));
+        Assert.Contains(mod.Name, note);
+        Assert.Contains(mod.Reference, note);
+        Assert.Contains("extended-tx enable --radio thd75a", note);
+    }
+
+    /// <summary>
+    /// And with the modification declared, the channels are actually transmit-enabled — the
+    /// note is advice about a thing that works, not a consolation prize.
+    /// </summary>
+    [Fact]
+    public void Declaring_the_modification_makes_gmrs_transmit_enabled()
+    {
+        var mod = Thd75aRadio.Instance.ExtendedTransmit!;
+        var caps = Plugmatic.Cli.Commands.Common.WithModification(
+            Codec.Capabilities, mod, declared: true);
+
+        var result = BuildGmrs(caps, txAcknowledged: true);
+        var gmrs1 = result.Codeplug.FindChannel("GMRS 1")!;
+        Assert.Equal(TxPermit.Allowed, gmrs1.TxPermit);
+        Assert.DoesNotContain(result.Notes, n => n.StartsWith("GMRS channels are RX-only"));
+    }
+
+    /// <summary>The GMRS half of a build, with no repeaters to get in the way.</summary>
+    private static BuildResult BuildGmrs(RadioCapabilities caps, bool txAcknowledged) =>
+        new CodeplugBuilder(caps, new GeneralSettings { RadioId = 3121234, Callsign = "W0XYZ" })
+            .Build([], BuildProfile.ColoradoDefault(),
+                   new GmrsPolicy(txAcknowledged, txAcknowledged ? "2026-08-01T00:00:00Z" : null));
+
+    /// <summary>
+    /// The note printed after a write has to carry the same route as the build note, for the
+    /// operator who reads one and not the other — this is the HA1G's boot-sequence note in a
+    /// different key: a per-unit fact no codeplug can hold, so the note is the only place it
+    /// can be said.
+    /// </summary>
+    [Fact]
+    public void The_post_write_note_explains_that_gmrs_transmit_is_a_hardware_modification()
+    {
+        var note = Thd75aRadio.Instance.PostWriteNote!;
+        Assert.Contains("GMRS", note);
+        Assert.Contains("R2", note);
+        Assert.Contains(Thd75aRadio.Instance.ExtendedTransmit!.Reference, note);
+        // Whole and on one line: the operator is meant to paste it.
+        Assert.Contains("plugmatic config extended-tx enable --radio thd75a\n", note);
     }
 
     // ---------------------------------------------------------------- D-Star

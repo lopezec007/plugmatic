@@ -45,6 +45,27 @@ public sealed record RadioCapabilities(
     public bool InBand(Frequency f) => TxBands.Any(b => b.Contains(f));
 
     /// <summary>
+    /// A transmit-range modification this **model** is known to accept, carried as a
+    /// description so the builder and the channel checker can name it. It is never a claim
+    /// that anybody performed it: the only thing that says where this radio transmits is
+    /// <see cref="TxBands"/>, and only an operator's own declaration rewrites those.
+    ///
+    /// It is here because the alternative is a dead end. "GMRS is receive-only: 462/467 MHz
+    /// is outside 144-148, 222-225, 430-450" is true, and leaves the operator nowhere to go
+    /// on a radio whose answer is a documented hardware modification and one command.
+    /// </summary>
+    public ExtendedTransmit? AvailableExtendedTransmit { get; init; }
+
+    /// <summary>
+    /// True where this radio cannot transmit on `f` as it stands, but the modification it
+    /// describes would reach it. The two halves both matter: a frequency already in band
+    /// needs no advice, and a frequency the modification does not reach must not be offered
+    /// one that would not work.
+    /// </summary>
+    public bool ModificationWouldReach(Frequency f) =>
+        !InBand(f) && AvailableExtendedTransmit is { } mod && mod.TxBands.Any(b => b.Contains(f));
+
+    /// <summary>
     /// What the radio can tune to receive. Defaults to the transmit bands, which is the
     /// honest answer until a model's wider receive coverage is actually documented — every
     /// radio here receives at least where it transmits.

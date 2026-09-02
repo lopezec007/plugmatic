@@ -625,8 +625,17 @@ public sealed class UserChannelSet(
         if (!caps.CanReceive(c.Rx))
             reasons.Add($"RX {c.Rx} MHz is outside its range ({caps.RxBandSummary})");
         else if (c.TxEnabled && !caps.InBand(c.Tx))
-            reasons.Add($"TX {c.Tx} MHz is outside its transmit bands ({caps.TxBandSummary}) — " +
-                        "set 'txEnabled: false' to keep it as a listen-only channel");
+        {
+            var why = $"TX {c.Tx} MHz is outside its transmit bands ({caps.TxBandSummary}) — " +
+                      "set 'txEnabled: false' to keep it as a listen-only channel";
+            // Where the radio has a documented modification that would reach this frequency,
+            // "you cannot" is only true of a stock unit, and the operator's may not be one.
+            if (caps.ModificationWouldReach(c.Tx))
+                why += $", or, if this unit has been modified — {caps.AvailableExtendedTransmit!.Name} " +
+                       $"— declare it with 'plugmatic config extended-tx enable --radio {caps.Model}' " +
+                       "(that command shows the procedure before it records anything)";
+            reasons.Add(why);
+        }
         if (!c.IsDigital && !caps.SupportsMode(c.Modulation))
             reasons.Add($"it has no {c.Modulation.ToString().ToUpperInvariant()} " +
                         $"(this radio does {string.Join("/", caps.Modes).ToUpperInvariant()})");

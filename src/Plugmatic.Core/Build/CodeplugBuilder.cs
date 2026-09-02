@@ -362,9 +362,26 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 gmrsZone.ChannelNames.Add(ch.Name);
             }
             if (!gmrsInBand)
-                notes.Add($"GMRS channels are RX-only: {caps.Model} transmits on " +
+            {
+                var why = $"GMRS channels are RX-only: {caps.Model} transmits on " +
                           $"{caps.TxBandSummary} and 462/467 MHz is outside that. It receives " +
-                          "them, so the channels are still worth having.");
+                          "them, so the channels are still worth having.";
+                // Out of band as it left the factory is not the end of the story on a radio
+                // with a documented transmit-range modification. Still not assumed — the bands
+                // move only when the operator declares it — but a limit the operator can
+                // actually do something about should say what, and where it is written up.
+                if (caps.AvailableExtendedTransmit is { } mod
+                    && caps.ModificationWouldReach(Frequency.FromMHz(462.5625m))
+                    && caps.ModificationWouldReach(Frequency.FromMHz(467.5625m)))
+                    // The reference goes last and bare: a URL with a full stop welded to its
+                    // tail is a URL that does not open when the operator clicks it.
+                    why += $" That is the stock radio: the modification this model accepts " +
+                           $"({mod.Name}) brings 462/467 MHz into transmit range. If you have " +
+                           $"done it on this unit, declare it with 'plugmatic config " +
+                           $"extended-tx enable --radio {caps.Model}' and rebuild. The " +
+                           $"procedure is written up at {mod.Reference}";
+                notes.Add(why);
+            }
             else if (!gmrs.TxEnabled)
                 notes.Add("GMRS channels are RX-only (enable with: plugmatic config gmrs-tx enable).");
             else if (!caps.PowerIsPerChannel)

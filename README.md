@@ -434,7 +434,8 @@ write instead of implying a cap it cannot enforce.
 
 A stock TH-D75A also transmits only on 144-148, 222-225 and 430-450 MHz while receiving from
 0.1 MHz up, so its **GMRS** channels are generated receive-only: it hears them and cannot key
-them. (NOAA is receive-only on every radio regardless, under I4.)
+them. (NOAA is receive-only on every radio regardless, under I4.) The build says so and points
+at the modification below, because that limit is one you can lift and the others are not.
 
 #### If you have done the extended-transmit (MARS/CAP) mod
 
