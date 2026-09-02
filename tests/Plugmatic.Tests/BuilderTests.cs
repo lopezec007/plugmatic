@@ -180,6 +180,75 @@ public class BuilderTests
         Assert.Empty(CodeplugValidator.Validate(plug, Caps));
     }
 
+    // --------------------------------------------------------- talkgroups that share a name
+
+    /// <summary>
+    /// The profile that caused this. `Parrot` on both 9990 and 4000 gave every DMR repeater a
+    /// pair of channels that are identical on the display and key different talkgroups, and
+    /// the build reported it as thirty-two duplicate channels and one duplicate contact — none
+    /// of which named the profile, the talkgroups, or anything to change.
+    /// </summary>
+    [Fact]
+    public void Two_talkgroups_with_one_name_are_reported_against_the_profile()
+    {
+        var profile = BuildProfile.ColoradoDefault();
+        profile.Talkgroups.Add(new ProfileTalkgroup { Name = "parrot ", Id = 4000, Slot = 2 });
+
+        var problem = Assert.Single(profile.TalkgroupProblems());
+        Assert.Contains("4000", problem);
+        Assert.Contains("9990", problem);       // the one already in the profile
+        Assert.Contains("Parrot", problem, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void A_repeated_id_and_a_nameless_talkgroup_are_reported_too()
+    {
+        var profile = new BuildProfile
+        {
+            Talkgroups =
+            [
+                new ProfileTalkgroup { Name = "Colorado", Id = 3108 },
+                new ProfileTalkgroup { Name = "Colorado statewide", Id = 3108 },
+                new ProfileTalkgroup { Name = "  ", Id = 3171 },
+            ],
+        };
+        var problems = profile.TalkgroupProblems();
+        Assert.Contains(problems, p => p.Contains("3108") && p.Contains("listed 2 times"));
+        Assert.Contains(problems, p => p.Contains("3171") && p.Contains("no name"));
+    }
+
+    /// <summary>The shipped profile has to be clean, or the check is theatre.</summary>
+    [Fact]
+    public void The_built_in_profile_has_no_talkgroup_problems() =>
+        Assert.Empty(BuildProfile.ColoradoDefault().TalkgroupProblems());
+
+    /// <summary>
+    /// Distinct in the file and identical once cut to the radio's width. That is the radio's
+    /// shape rather than the operator's mistake, so it is disambiguated rather than refused —
+    /// and the group list has to point at the name the contact actually got.
+    /// </summary>
+    [Fact]
+    public void Names_that_collide_only_after_truncation_are_disambiguated_not_refused()
+    {
+        var profile = BuildProfile.ColoradoDefault();
+        profile.Talkgroups.Clear();
+        profile.Talkgroups.Add(new ProfileTalkgroup { Name = "North Colorado 1", Id = 31711, Slot = 1 });
+        profile.Talkgroups.Add(new ProfileTalkgroup { Name = "North Colorado 2", Id = 31712, Slot = 1 });
+        Assert.Empty(profile.TalkgroupProblems());          // the file is fine
+
+        var uv5r = Plugmatic.Radios.Uv5r.Format.Uv5rCodec.Instance.Capabilities;   // 7-character names
+        var result = new CodeplugBuilder(uv5r with { SupportsDigital = true, MaxNameLength = 7 },
+                                         new GeneralSettings { RadioId = 1, Callsign = "T" })
+            .Build([], profile, new GmrsPolicy(false, null));
+
+        var names = result.Codeplug.Contacts.Select(c => c.Name).ToList();
+        Assert.Equal(names.Count, names.Distinct().Count());
+        Assert.Contains(result.Notes, n => n.Contains("31712"));
+        // Every group-list member must be a contact that exists.
+        foreach (var member in result.Codeplug.RxGroupLists.Single().ContactNames)
+            Assert.Contains(member, names);
+    }
+
     // ------------------------------------------------- inputs the radio or the source cannot use
 
     private static BuildResult BuildOnly(params Repeater[] repeaters) =>

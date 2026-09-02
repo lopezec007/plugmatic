@@ -46,6 +46,15 @@ public static class BuildCommand
             var def = Common.Resolve(pr.GetValue(radio));
             var profile = LoadProfile(pr.GetValue(profileOpt));
 
+            // Two lines of the operator's YAML can produce thirty-odd validation errors at
+            // the far end of a build, none of which mention the profile. Say it here, where
+            // it is one line and the fetch has not happened yet.
+            if (profile.TalkgroupProblems() is { Count: > 0 } tgProblems)
+                throw new CliError(
+                    $"{tgProblems.Count} problem(s) in the talkgroups of profile '{profile.Name}':\n  "
+                    + string.Join("\n  ", tgProblems)
+                    + $"\n\nThe file is in {PlugmaticPaths.ProfilesDir}.", 1);
+
             // Load and check the operator's own channels before anything slow happens: a typo
             // in the file should not cost a provider fetch to discover.
             bool skipUserChannels = pr.GetValue(noUserChannels);

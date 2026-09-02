@@ -235,6 +235,20 @@ that name exists in any of those directories, and otherwise falls back to a smal
 So the way to make your settings apply to every build without typing `--profile` is to name
 your file `colorado-default.yaml` in `~/Plugmatic/config/profiles/`.
 
+Every talkgroup in a profile needs its **own name**. The name is what a channel points at and
+the only thing the radio shows when a call comes in, so two talkgroups sharing one give you a
+pair of channels per repeater that look identical and key different talkgroups. plugmatic
+refuses the build and says which two:
+
+```
+1 problem(s) in the talkgroups of profile 'colorado-default':
+  talkgroups 4000 and 9990 are both named 'Parrot' — the name is all the radio shows, so two
+  talkgroups cannot share one; rename one of them
+```
+
+(Names that are distinct in the file and collide only after being cut to a narrow radio's
+name width are not your mistake, and are disambiguated with a note instead.)
+
 Channels can also live apart from the profile, in `~/Plugmatic/config/channels.yaml` or a
 `--channels <path>` file; all sources are merged. `--no-channels` skips them for one build.
 

@@ -74,13 +74,29 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // Contacts from profile talkgroups (in profile order: TX-contact slots stay <= 255).
         // Contacts and group lists are DMR constructs; an analog-only radio has nowhere to
         // put them and the validator rejects the plug if they exist.
+        // Names that are distinct in the profile can still collide once cut to this radio's
+        // width — "North Colorado" and "North Colorado HD" are the same eleven characters.
+        // That is the radio's shape rather than a mistake in the file (a profile with two
+        // talkgroups genuinely sharing a name is refused before the build starts), so the
+        // second one is disambiguated the way zones and channels already are, and said out
+        // loud: a contact is what the operator reads off the display.
+        var contactNames = new HashSet<string>(StringComparer.Ordinal);
+        var contactFor = new Dictionary<uint, string>();
         foreach (var tg in caps.SupportsDigital ? profile.Talkgroups : [])
+        {
+            var name = Unique(tg.Name, contactNames, caps.MaxNameLength);
+            if (name != Fit(tg.Name, caps.MaxNameLength))
+                notes.Add($"Talkgroup '{tg.Name}' ({tg.Id}) is named '{name}' here: " +
+                          $"{caps.Model} shows {caps.MaxNameLength} characters, and the name it " +
+                          "would otherwise have is already taken by another talkgroup.");
+            contactFor[tg.Id] = name;
             plug.Contacts.Add(new Contact
             {
-                Name = Fit(tg.Name, caps.MaxNameLength),
+                Name = name,
                 Type = tg.Private ? CallType.Private : CallType.Group,
                 DmrId = tg.Id,
             });
+        }
 
         var groupTgs = caps.SupportsDigital
             ? profile.Talkgroups.Where(t => !t.Private).ToList()
@@ -89,7 +105,10 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             plug.RxGroupLists.Add(new RxGroupList
             {
                 Name = Fit("RX All", 11),
-                ContactNames = groupTgs.Select(t => Fit(t.Name, caps.MaxNameLength))
+                // The names the contacts actually got, not a second fitting of the profile's:
+                // a group list that points at 'North Colo~2' by its untruncated name points at
+                // nothing.
+                ContactNames = groupTgs.Select(t => contactFor[t.Id])
                                        .Take(caps.MaxContactsPerGroupList).ToList(),
             });
 

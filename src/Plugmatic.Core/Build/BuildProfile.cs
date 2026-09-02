@@ -72,6 +72,44 @@ public sealed class BuildProfile
     public List<ProfileTalkgroup> Talkgroups { get; set; } = [];
     /// <summary>Cap DMR channels per repeater (talkgroup fan-out control).</summary>
     public int MaxTalkgroupsPerRepeater { get; set; } = 8;
+
+    /// <summary>
+    /// Mistakes in the `talkgroups:` list that no radio can work around, checked before a
+    /// build spends a provider fetch discovering them.
+    ///
+    /// A contact name is the whole handle: it is what a channel points at, and it is the only
+    /// thing the radio shows when a call comes in. Two talkgroups sharing one produce a pair
+    /// of channels per repeater that look identical on the display and key different
+    /// talkgroups — and there is no way to tell which is which from the front panel.
+    ///
+    /// Found the long way round. A profile carrying `Parrot` on both 9990 and 4000 built a
+    /// plug that failed validation with thirty-two "duplicate channels" errors and one
+    /// "duplicate contact name", none of which named the profile, the talkgroups, or anything
+    /// the operator could act on. All thirty-three were the same two lines of YAML.
+    /// </summary>
+    public IReadOnlyList<string> TalkgroupProblems()
+    {
+        var problems = new List<string>();
+
+        foreach (var tg in Talkgroups.Where(t => string.IsNullOrWhiteSpace(t.Name)))
+            problems.Add($"talkgroup {tg.Id} has no name — a channel points at a talkgroup by " +
+                         "name, so it needs one");
+
+        foreach (var group in Talkgroups.Where(t => !string.IsNullOrWhiteSpace(t.Name))
+                                        .GroupBy(t => t.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+                                        .Where(g => g.Count() > 1))
+            problems.Add(
+                $"talkgroups {string.Join(" and ", group.Select(t => t.Id).Order())} are both named " +
+                $"'{group.Key}' — the name is all the radio shows, so two talkgroups cannot share " +
+                "one; rename one of them");
+
+        foreach (var group in Talkgroups.GroupBy(t => t.Id).Where(g => g.Count() > 1))
+            problems.Add(
+                $"talkgroup id {group.Key} is listed {group.Count()} times " +
+                $"(as {string.Join(" and ", group.Select(t => $"'{t.Name}'"))}) — keep one");
+
+        return problems;
+    }
     /// <summary>RX tone squelch on analog channels: none (default) | downlink.</summary>
     public RxTonePolicy RxTone { get; set; } = RxTonePolicy.None;
 
