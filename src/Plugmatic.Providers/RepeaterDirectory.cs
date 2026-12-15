@@ -3,7 +3,10 @@ using Plugmatic.Location;
 
 namespace Plugmatic.Providers;
 
-/// <summary>Orchestrates providers: state query -> merge -> distance filter -> sort. [spec §6.2]</summary>
+/// <summary>
+/// Orchestrates providers: one query per state the circle reaches -> merge -> distance filter
+/// -> sort. The sources are keyed by state; the answer is not. [spec §6.2]
+/// </summary>
 public sealed class RepeaterDirectory(ProviderFetcher fetcher)
 {
     /// <summary>US state name lookup for RepeaterBook (which queries by full state name).</summary>
@@ -27,6 +30,11 @@ public sealed class RepeaterDirectory(ProviderFetcher fetcher)
     public static string StateName(string abbrOrName) =>
         StateNames.TryGetValue(abbrOrName, out var name) ? name : abbrOrName;
 
+    /// <summary>Whether this is a state the sources can be asked for, by either spelling.</summary>
+    public static bool KnowsState(string abbrOrName) =>
+        StateNames.ContainsKey(abbrOrName)
+        || StateNames.Values.Contains(abbrOrName, StringComparer.OrdinalIgnoreCase);
+
     public static string StateAbbr(string abbrOrName)
     {
         if (abbrOrName.Length == 2) return abbrOrName.ToUpperInvariant();
@@ -38,48 +46,73 @@ public sealed class RepeaterDirectory(ProviderFetcher fetcher)
     public List<string> Warnings { get; } = [];
 
     public async Task<List<Repeater>> QueryAsync(
-        GeoPoint center, double radiusKm, string state, RepeaterQueryOptions opts,
+        GeoPoint center, double radiusKm, IReadOnlyList<string> states, RepeaterQueryOptions opts,
         string? repeaterBookToken, string? brandMeisterKey, CancellationToken ct)
     {
         Warnings.Clear();
-        var stateName = StateName(state);
+        var merged = new List<Repeater>();
+        var gmrs = new List<Repeater>();
+        var noHam = new List<(string State, string Why)>();
+        var noGmrs = new List<(string State, string Why)>();
 
-        // RepeaterBook is primary but requires an approved token for live fetches; without
-        // one, degrade to RadioID (DMR-complete) per the spec's risk plan.
-        List<Repeater> ham = [];
-        try
+        foreach (var state in states)
         {
-            ham = await RepeaterBook.QueryAsync(fetcher, stateName, gmrs: false, repeaterBookToken, ct);
-        }
-        catch (ProviderException e)
-        {
-            Warnings.Add($"RepeaterBook unavailable ({e.Message}); continuing with RadioID DMR data only. " +
-                         "Analog ham coverage needs a RepeaterBook token (plugmatic config set repeaterbook.token ...).");
-        }
-        var dmr = await RadioIdNet.QueryAsync(fetcher, stateName, ct);
-        var merged = RepeaterMerge.Merge(ham, dmr);
+            var stateName = StateName(state);
 
-        if (opts.IncludeGmrs)
+            // RepeaterBook is primary but requires an approved token for live fetches; without
+            // one, degrade to RadioID (DMR-complete) per the spec's risk plan.
+            List<Repeater> ham = [];
             try
             {
-                merged.AddRange(await RepeaterBook.QueryAsync(fetcher, stateName, gmrs: true, repeaterBookToken, ct));
+                ham = await RepeaterBook.QueryAsync(fetcher, stateName, gmrs: false, repeaterBookToken, ct);
             }
             catch (ProviderException e)
             {
-                Warnings.Add($"GMRS repeater list unavailable ({e.Message}); fixed GMRS channels are still generated.");
+                noHam.Add((stateName, e.Message));
             }
+            var dmr = await RadioIdNet.QueryAsync(fetcher, stateName, ct);
 
-        // Geocode coordinate-less entries (RadioID reports city/state only) via the bundled
-        // GeoNames city centroids, then distance-filter.
-        foreach (var r in merged.Where(r => r is { Lat: 0, Lon: 0, City.Length: > 0 }))
-        {
-            var abbr = StateAbbr(r.State ?? state);
-            if (CityCentroids.Find(r.City!, abbr) is { } hit)
+            // Merged within a state and not across them: the match is callsign and output
+            // frequency, and RadioID rows have no coordinates yet to tell two towns apart.
+            // One state's listings are one club's bookkeeping; two states' are not.
+            var found = RepeaterMerge.Merge(ham, dmr);
+
+            // Geocode coordinate-less entries (RadioID reports city/state only) via the
+            // bundled GeoNames city centroids. The state asked for stands in for a row that
+            // names none, which is why this happens before the states are pooled.
+            foreach (var r in found.Where(r => r is { Lat: 0, Lon: 0, City.Length: > 0 }))
             {
-                r.Lat = hit.Lat;
-                r.Lon = hit.Lon;
+                var abbr = StateAbbr(string.IsNullOrWhiteSpace(r.State) ? state : r.State);
+                if (CityCentroids.Find(r.City!, abbr) is { } hit)
+                {
+                    r.Lat = hit.Lat;
+                    r.Lon = hit.Lon;
+                }
             }
+            merged.AddRange(found);
+
+            if (opts.IncludeGmrs)
+                try
+                {
+                    gmrs.AddRange(await RepeaterBook.QueryAsync(fetcher, stateName, gmrs: true, repeaterBookToken, ct));
+                }
+                catch (ProviderException e)
+                {
+                    noGmrs.Add((stateName, e.Message));
+                }
         }
+        merged.AddRange(gmrs);
+
+        // One warning however many states failed: without a token they all fail alike, and
+        // the same paragraph four times buries the line that says what is missing.
+        if (noHam.Count > 0)
+            Warnings.Add($"RepeaterBook unavailable for {Names(noHam)} ({noHam[0].Why}); continuing with " +
+                         "RadioID DMR data only there. Analog ham coverage needs a RepeaterBook token " +
+                         "(plugmatic config set repeaterbook.token ...).");
+        if (noGmrs.Count > 0)
+            Warnings.Add($"GMRS repeater list unavailable for {Names(noGmrs)} ({noGmrs[0].Why}); " +
+                         "fixed GMRS channels are still generated.");
+
         foreach (var r in merged)
             r.DistanceKm = r.Lat == 0 && r.Lon == 0 ? double.NaN : center.DistanceKm(r.Lat, r.Lon);
         var inRange = merged
@@ -97,4 +130,7 @@ public sealed class RepeaterDirectory(ProviderFetcher fetcher)
         }
         return inRange;
     }
+
+    private static string Names(List<(string State, string Why)> failed) =>
+        string.Join(", ", failed.Select(f => f.State));
 }

@@ -41,7 +41,7 @@ thing" check then judged a Turbo record correct and left it. 25 channels stayed 
 The DCS word is a 9-bit octal code in a u16. `0x8000` was written down as the inverted-polarity
 bit for no reason other than being the only spare bit left, and that assumption sat in the
 format doc, the codec and the debt list for three radios without ever being tested — because no
-repeater within 60 miles publishes an inverted code, so no codeplug ever contained one.
+repeater within about 100 km publishes an inverted code, so no codeplug ever contained one.
 
 It is bit 9, directly above the code. The effect of the error was total inversion of meaning:
 the record that *was* inverted decoded as `D445N`, the record that was *not* decoded as

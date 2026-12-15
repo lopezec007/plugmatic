@@ -43,7 +43,9 @@ public sealed class Dm32uvProtocol : IRadioProtocol
             await link.WriteAsync("PSEARCH"u8.ToArray(), ct);
             got = await TryReadExactAsync(link, resp, DefaultTimeout, ct);
         }
-        if (!got) throw new Dm32ProtocolException("No response to PSEARCH — radio off, wrong port, or cable issue.");
+        if (!got) throw new Dm32ProtocolException(
+            "No response to PSEARCH — radio off, wrong port, or cable issue. A DM-32UV running " +
+            "RadioFoundry firmware does not answer it either: that is '--radio dm32uv-rf'.");
         if (resp[0] != Ack)
             throw new Dm32ProtocolException($"PSEARCH rejected (0x{resp[0]:X2}).");
         string model = System.Text.Encoding.ASCII.GetString(resp, 1, 7);

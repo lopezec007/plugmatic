@@ -13,8 +13,8 @@
 name: template
 
 # ---------------------------------------------------------------- search area
-radiusMi: 60                 # miles, despite the km-friendly --radius flag. 60 mi = 96.6 km.
-                             # `--radius 100km` / `--radius 60mi` overrides this per build.
+radiusKm: 100                # kilometres, like every other distance here.
+                             # `--radius 150km` overrides this for one build.
 maxChannels: 1000            # hard cap on generated channels
 
 # ---------------------------------------------------------------- what to generate

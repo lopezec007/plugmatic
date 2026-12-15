@@ -15,7 +15,7 @@ public static class FetchCommand
     {
         var location = new Option<string>("--location") { Required = true, Description = "ZIP, lat/long, or UTM" };
         var format = new Option<string?>("--format") { Description = "Force location format: zip|latlong|utm" };
-        var radius = new Option<string>("--radius") { DefaultValueFactory = _ => "60mi", Description = "e.g. 60mi or 100km" };
+        var radius = new Option<string>("--radius") { DefaultValueFactory = _ => "100km", Description = "In km, e.g. 100 or 100km" };
         var offline = new Option<bool>("--offline") { Description = "Cache only; never touch the network" };
         var gmrs = new Option<bool>("--gmrs") { Description = "Include GMRS repeaters" };
 
@@ -50,12 +50,12 @@ public static class FetchCommand
 
         double radiusKm = ParseRadiusKm(radiusText);
 
-        // State: from ZIP metadata, or reverse from description; RepeaterBook queries by state.
-        string? state = null;
-        if (LocationFormat.Zip == (forced ?? (locationInput.Trim().Length == 5 && locationInput.Trim().All(char.IsDigit) ? LocationFormat.Zip : LocationFormat.LatLong)))
-            state = LocationResolver.StateForZip(locationInput.Trim()[..5]);
-        state ??= NearestStateByZipTable(center);
-        if (state is null) throw new CliError("Cannot determine US state for this location.", 1);
+        // The sources answer by state, so ask every state the circle reaches and let the
+        // distance to each repeater decide. Which state the point itself is in is not a limit.
+        var states = StatesInRange.Of(center, radiusKm).Where(RepeaterDirectory.KnowsState).ToList();
+        if (states.Count == 0)
+            throw new CliError("No US state within range of this location; the repeater sources used here cover the US only.", 1);
+        Console.WriteLine($"Searching {string.Join(", ", states.Select(RepeaterDirectory.StateName))}");
 
         var (token, _) = CredentialStore.Resolve(Secrets.RepeaterBookToken);
         var (bmKey, _) = CredentialStore.Resolve(Secrets.BrandMeisterKey);
@@ -63,15 +63,15 @@ public static class FetchCommand
         var cache = new ProviderCache();
         var fetcher = new ProviderFetcher(cache, offline);
         var service = new RepeaterDirectory(fetcher);
-        context = new FetchContext(center, radiusKm, state, fetcher, cache, service);
-        return QueryAndWarnAsync(service, center, radiusKm, state, gmrs, offline, token, bmKey, ct);
+        context = new FetchContext(center, radiusKm, states, fetcher, cache, service);
+        return QueryAndWarnAsync(service, center, radiusKm, states, gmrs, offline, token, bmKey, ct);
     }
 
     private static async Task<List<Repeater>> QueryAndWarnAsync(RepeaterDirectory service,
-        GeoPoint center, double radiusKm, string state, bool gmrs, bool offline,
+        GeoPoint center, double radiusKm, IReadOnlyList<string> states, bool gmrs, bool offline,
         string? token, string? bmKey, CancellationToken ct)
     {
-        var result = await service.QueryAsync(center, radiusKm, state,
+        var result = await service.QueryAsync(center, radiusKm, states,
             new RepeaterQueryOptions(gmrs, offline),
             string.IsNullOrEmpty(token) ? null : token,
             string.IsNullOrEmpty(bmKey) ? null : bmKey, ct);
@@ -79,7 +79,7 @@ public static class FetchCommand
         return result;
     }
 
-    public sealed record FetchContext(GeoPoint Center, double RadiusKm, string State,
+    public sealed record FetchContext(GeoPoint Center, double RadiusKm, IReadOnlyList<string> States,
         ProviderFetcher Fetcher, ProviderCache Cache, RepeaterDirectory Service);
 
     public static double ParseRadiusKm(string text)
@@ -90,16 +90,8 @@ public static class FetchCommand
         else if (text.EndsWith("km")) { text = text[..^2]; }
         if (!double.TryParse(text, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var value) || value <= 0)
-            throw new CliError($"Cannot parse radius '{text}' (e.g. 60mi, 100km).", 1);
+            throw new CliError($"Cannot parse radius '{text}' (kilometres, e.g. 100 or 100km).", 1);
         return value * factor;
-    }
-
-    /// <summary>Fallback state detection: nearest ZIP centroid's state.</summary>
-    private static string? NearestStateByZipTable(GeoPoint center)
-    {
-        // Cheap approach: probe the bundled table via LocationResolver by scanning a grid is
-        // overkill; instead use the closest of the 50 state centroids derived from the table.
-        return StateCentroids.Nearest(center);
     }
 
     private static void Print(List<Repeater> repeaters)

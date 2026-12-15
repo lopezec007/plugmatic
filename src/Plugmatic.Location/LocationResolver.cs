@@ -91,9 +91,19 @@ public sealed partial class LocationResolver : ILocationResolver
         return new GeoPoint(hit.Item1, hit.Item2, hit.Item3);
     }
 
-    /// <summary>US state abbreviation for a resolved ZIP (drives RepeaterBook state queries).</summary>
+    /// <summary>US state abbreviation for a resolved ZIP.</summary>
     public static string? StateForZip(string zip5) =>
         LoadZips().TryGetValue(zip5, out var hit) ? hit.Item3.Split(", ")[^1] : null;
+
+    /// <summary>Every ZIP centroid that names a state; military and unassigned rows do not.</summary>
+    internal static IEnumerable<(double Lat, double Lon, string State)> ZipCentroids()
+    {
+        foreach (var (lat, lon, place) in LoadZips().Values)
+        {
+            var state = place.Split(", ")[^1];
+            if (state.Length == 2) yield return (lat, lon, state);
+        }
+    }
 
     // ---------------------------------------------------------------- lat/long
 

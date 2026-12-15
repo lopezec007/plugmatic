@@ -12,6 +12,7 @@ factory CPS, no external tools). License: 0BSD.
 | `--radio` | Radio | Read | Write |
 |---|---|---|---|
 | `dm32uv` | Baofeng DM-32UV | yes | yes |
+| `dm32uv-rf` | Baofeng DM-32UV running [RadioFoundry](https://github.com/radiofoundry/radiofoundry) firmware | yes | yes |
 | `d878uv` | AnyTone AT-D878UV | yes | yes |
 | `uv5r` | Baofeng UV-5RA | yes | yes |
 | `ha1g` | Retevis Ailunce HA1G | yes | yes |
@@ -205,17 +206,54 @@ a socket. On Windows the credential store is DPAPI-encrypted under your user pro
 `--location` takes a ZIP, a lat/long pair, or a UTM reference; `--format` forces the reading
 if one is ambiguous.
 
-`--radius` accepts miles or kilometres, and **a bare number means kilometres**:
+Distances are in kilometres everywhere: the profile, the flag, the tables `fetch` prints.
 
 | `--radius` | Means |
 |---|---|
 | `100km` | 100 km |
-| `100` | 100 km — the suffix is optional, and km is the default unit |
-| `60mi` | 60 mi (96.6 km) |
+| `100` | 100 km — the suffix is optional |
 
-**The default is 60 mi — 96.6 km** — which comes from the profile's `radiusMi` key rather
-than the flag, so a profile is the place to change it permanently. `--radius` overrides the
-profile for one build.
+**The default is 100 km**, which comes from the profile's `radiusKm` key rather than the
+flag, so a profile is the place to change it permanently. `--radius` overrides the profile
+for one build. (A `mi` suffix is still converted if you type one. A profile that still has
+the old `radiusMi` key is refused, with the line to replace it with.)
+
+**The radius is a circle, not a state.** RepeaterBook and RadioID answer by state, so
+plugmatic asks for every state the circle reaches and keeps what is within the distance:
+
+```
+Resolved 80525 -> 40.5384, -105.0547 (Fort Collins, CO)
+Searching Colorado, Wyoming, Nebraska
+```
+
+Cheyenne and Laramie are in a Fort Collins build at 100 km; before this, only Colorado was
+asked. A state is chosen when one of its ZIP centroids is within the radius plus 50 km —
+the margin is for repeaters on mountains a long way from a post office — so a state can be
+listed and contribute nothing, as Nebraska does here. Each state is cached separately, and
+`--offline` needs every one of them to have been fetched once. US states only: a radius
+that crosses into Canada or Mexico stops at the border.
+
+A wider radius runs into the radio's shape before it runs out of channels, and `build` says
+so in `warning:` lines printed ahead of its notes:
+
+```
+warning: zone 'Fort Collins' has 86 channels, 6 more than the 80 this radio holds in a zone,
+         so it was split by repeater into 2: Fort Colli W0QEY (80), Fort Colli N0SZ (6). To
+         keep it whole, lower maxTalkgroupsPerRepeater or drop a talkgroup in the profile.
+warning: this radio holds 68 zones; 69 place zones were combined into 62 (named "first place
+         +N"). Channel names and memory positions are unchanged. A smaller radius gives every
+         place its own zone.
+```
+
+Neither loses a channel and both leave a valid plug; they are warnings because the zone list
+is no longer the one the profile describes. The first is governed by channels per repeater,
+the second by how many towns are in range.
+
+It also reaches the second user of a frequency pair. Where a far repeater has the same pair
+and the same tone as a nearer one — or on DMR the same color code, slot and talkgroup — the
+radio could not tell a channel for it from the one already made, so it gets none of its own:
+its town's zone lists the nearer repeater's channel, and a note names both. Two DMR repeaters
+on one pair with different color codes are different channels and each gets its own.
 
 ### Profiles
 
@@ -276,7 +314,7 @@ Also shipped as [profiles/template.yaml](profiles/template.yaml) — copy it to
 name: template
 
 # ---------------------------------------------------------------- search area
-radiusMi: 60                 # miles, despite the km-friendly --radius flag. 60 mi = 96.6 km.
+radiusKm: 100                # kilometres, like every other distance here.
 maxChannels: 1000            # hard cap on generated channels
 
 # ---------------------------------------------------------------- what to generate
@@ -439,6 +477,44 @@ The radio answered on the first attempt once the volume was turned up.
 
 If a UV-5R stays silent, check the volume before you check anything else.
 
+### Baofeng DM-32UV on RadioFoundry firmware: a different radio
+
+A DM-32UV whose firmware has been replaced with
+[RadioFoundry](https://github.com/radiofoundry/radiofoundry) is `--radio dm32uv-rf`, not
+`dm32uv`. The cable is the same and nothing else is: the firmware speaks its own protocol,
+keeps its own codeplug in a different layout, and leaves Baofeng's untouched lower in the
+flash. `--radio dm32uv` gets no answer from it at all.
+
+Where this stands: the driver is written from RadioFoundry's published specifications and
+has been taken up the whole bring-up ladder on one radio
+([docs/formats/dm32uv-rf-protocol.md](docs/formats/dm32uv-rf-protocol.md) §9). Test channels
+and then the bring-up test plug were written and read off the radio's screen — tones, all
+five power levels, bandwidth, offsets, receive-only, DMR channels — and a full generated
+plug was written and read back. `read`, `build`, `diff` and `write` all work. That evidence
+is for the RadioFoundry build it was gathered on (commit `59fa5a15`); the layout can change
+between builds, and the radio says which one it runs at every identify. Things to know:
+
+- **Your old codeplug did not come with you.** Backups under `~/Plugmatic/radios/dm32uv/`
+  are images of Baofeng's codeplug and cannot be written to `dm32uv-rf`; `build` a plug for
+  it instead. The limits differ too, and the next two points are the ones a plug shows.
+- **Zones hold 80 channels, not 64, and there are 68 of them, not 250.** A town is still
+  split by repeater when it has more channels than a zone holds, but fewer towns do: in a
+  Fort Collins build Denver (79 channels) is one zone again, and Fort Collins (95) is
+  still two. Past 68 zones, neighbouring towns are combined as on any radio.
+- **No scan lists, and no 16-channel cap on a scan.** RadioFoundry scans the zone you are
+  in — every channel of it, in order — so each zone is its own scan list and `build`
+  generates none. A channel can be left out of its zone's scan from the radio's channel
+  editor; plugmatic keeps that setting and never sets it.
+- **RX group lists hold contacts, not bare talkgroup IDs.** Every list member needs a
+  contact of the same name, or the plug is refused.
+- **If every write is refused,** the radio's settings region still holds stock data. Run
+  "Prepare Radio" in RadioFoundry's own Codeplug Editor once; plugmatic will not erase that
+  region for you.
+- **RadioFoundry's own settings are backed up and never written** — display, audio, key
+  assignments. Restoring an old image does not roll them back.
+- The radio must be at its Home screen, not in update mode. plugmatic never restarts it;
+  the firmware reloads a written codeplug on its own.
+
 ### Kenwood TH-D75A: power is a key, not a codeplug field
 
 Every other radio here stores transmit power per memory channel, so plugmatic can cap the
@@ -568,7 +644,8 @@ nobody should transmit on because a program guessed it.
 `plugmatic dev` — `identify`, `dump`, `decode`, `diffbin`, `replay`, `writeback`.
 The DM-32UV wire protocol and codeplug format are documented (and hardware-verified)
 in [docs/formats/](docs/formats/); the FakeRadio test double executes the protocol
-doc in CI. See [docs/hardware-checklist.md](docs/hardware-checklist.md) for the
+doc in CI. The RadioFoundry variant has its own pair of documents and its own double
+(FakeRadioFoundry); its protocol is hardware-verified and and so is its codeplug format, anchored on the screen with the bring-up test plug. See [docs/hardware-checklist.md](docs/hardware-checklist.md) for the
 bring-up ladder.
 
 ## Attribution

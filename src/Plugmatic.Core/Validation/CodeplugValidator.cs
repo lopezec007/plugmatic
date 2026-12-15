@@ -194,7 +194,10 @@ public static class CodeplugValidator
         },
         c switch
         {
-            DigitalChannel d => $"{d.TxContactName}/{d.TimeSlot}",
+            // Color code is part of what a DMR channel *is*: two repeaters that reuse a pair a
+            // long way apart are told apart by nothing else, and a radio on the wrong
+            // one keys neither. Leaving it out called them duplicates and failed the build.
+            DigitalChannel d => $"{d.TxContactName}/{d.TimeSlot}/cc{d.ColorCode}",
             AnalogChannel an => an.TxTone.ToString(),
             // Two D-Star channels on one pair are the same channel only if they call the same
             // place through the same repeater — a gateway channel and a local-only one on the

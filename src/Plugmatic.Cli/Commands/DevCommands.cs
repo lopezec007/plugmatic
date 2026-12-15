@@ -123,6 +123,11 @@ public static class DevCommands
         ("uvb5",         [0x50, 0x05, 0x20, 0x12, 0x03, 0x17]),
         ("anytone",      [(byte)'P', (byte)'R', (byte)'O', (byte)'G', (byte)'R', (byte)'A', (byte)'M']),
         ("dm32-psearch", [(byte)'P', (byte)'S', (byte)'E', (byte)'A', (byte)'R', (byte)'C', (byte)'H']),
+        // RadioFoundry firmware, both read-only: the debug link's VERSION query and the CPS
+        // radio-info read. A radio that answers either is not running its maker's firmware,
+        // and one that answers `dm32-psearch` is. [dm32uv-rf-protocol.md §3, §4]
+        ("rfoundry-debug", [0xA5, 0x5A, 0x02, 0x01, 0x00, 0x00, 0x98, 0x5E]),
+        ("rfoundry-info",  [(byte)'R', 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20]),
         ("bare-02",      [0x02]),
     ];
 
@@ -176,7 +181,7 @@ public static class DevCommands
                         if (reply.Length == 0) continue;
                         hits++;
                         Console.WriteLine($"  ANSWER  baud={baud,-6} dtr={(dtr ? 1 : 0)} rts={(rts ? 1 : 0)} " +
-                                          $"opener={name,-13} -> {Convert.ToHexString(reply)}");
+                                          $"opener={name,-14} -> {Convert.ToHexString(reply)}");
                     }
 
             Console.WriteLine();

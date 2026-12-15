@@ -455,7 +455,7 @@ Three are worth calling out.
 round-trips byte-exactly and passes every test while transmitting the wrong thing.
 
 **Channel 8** closed the DCS polarity bit that went unverified across three radios here,
-because no repeater within 60 miles publishes an inverted code.
+because no repeater within about 100 km publishes an inverted code.
 
 **The TX-permission pair was deliberately tested on GMRS**, not on the amateur bands. This
 radio's amateur transmit depends on a boot-time unlock (§5.1), so a ham channel that refuses to

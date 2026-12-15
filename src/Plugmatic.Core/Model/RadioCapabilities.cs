@@ -168,6 +168,15 @@ public sealed record RadioCapabilities(
     public bool PowerIsPerChannel { get; init; } = true;
 
     /// <summary>
+    /// True where the radio has no scan lists because it does not need them: a scan covers
+    /// the zone the operator is in, every member of it, in zone order. The zone is the scan
+    /// list. `MaxScanLists` of 0 cannot say this on its own — it is also what a radio
+    /// declares when it has a scan-list section plugmatic does not model yet, and the two
+    /// deserve different sentences in a build's notes. [dm32uv-rf-format.md §0]
+    /// </summary>
+    public bool ScansWholeZone { get; init; }
+
+    /// <summary>
     /// The transmit power steps this radio actually has, with their nominal output.
     ///
     /// **Required, and deliberately without a default.** There used to be one — a four-step

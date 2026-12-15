@@ -105,6 +105,79 @@ public class ProviderTests : IDisposable
         Assert.Equal("fresh", body);
     }
 
+    // ------------------------------------------------------- a radius is not a state
+
+    private const string WyomingBookJson = """
+        {"count":2,"results":[
+          {"Callsign":"KC7SNO","Frequency":"146.77500","Input Freq":"146.17500","PL":"114.8","TSQ":"",
+           "Nearest City":"Cheyenne","State":"Wyoming","Lat":"41.14","Long":"-104.82",
+           "Operational Status":"On-air","FM Analog":"Yes","DMR":"No"},
+          {"Callsign":"W7VNJ","Frequency":"146.94000","Input Freq":"146.34000","PL":"173.8","TSQ":"",
+           "Nearest City":"Casper","State":"Wyoming","Lat":"42.85","Long":"-106.30",
+           "Operational Status":"On-air","FM Analog":"Yes","DMR":"No"}
+        ]}
+        """;
+
+    // RadioID gives a city and a state and no coordinates; one row here gives no state either.
+    private const string WyomingRadioIdJson = """
+        {"count":1,"results":[
+          {"locator":"315601","callsign":"KC7SNO","city":"Cheyenne","status":"on-air",
+           "frequency":"449.92500","color_code":"1","offset":"-5.000","ipsc_network":"BM"}
+        ]}
+        """;
+
+    private const string Nothing = """{"count":0,"results":[]}""";
+
+    private static readonly Plugmatic.Location.GeoPoint FortCollins = new(40.5853, -105.0844, null);
+
+    /// <summary>Offline, so nothing here can reach a network or start the Python helper.</summary>
+    private static Task<List<Repeater>> Query(RepeaterDirectory directory, params string[] states) =>
+        directory.QueryAsync(FortCollins, 100, states, new RepeaterQueryOptions(false, true),
+            null, null, CancellationToken.None);
+
+    [Fact]
+    public async Task A_repeater_across_the_state_line_is_in_range_like_any_other()
+    {
+        using var cache = new ProviderCache(_dbPath);
+        cache.Put("repeaterbook", "ham:Colorado", RepeaterBookJson);
+        cache.Put("radioid", "state:Colorado", RadioIdJson);
+        cache.Put("repeaterbook", "ham:Wyoming", WyomingBookJson);
+        cache.Put("radioid", "state:Wyoming", WyomingRadioIdJson);
+        var directory = new RepeaterDirectory(new ProviderFetcher(cache, offline: true));
+
+        var found = await Query(directory, "CO", "WY");
+
+        Assert.Empty(directory.Warnings);
+        Assert.Contains(found, r => r.Callsign == "W0UPS");                          // Fort Collins
+        var cheyenne = Assert.Single(found, r => r is { Callsign: "KC7SNO", HasFm: true });
+        Assert.InRange(cheyenne.DistanceKm, 55, 75);
+        // The DMR row named no state; the state it was listed under places it.
+        Assert.Contains(found, r => r is { Callsign: "KC7SNO", HasDmr: true, DistanceKm: > 55 and < 75 });
+        // In a state that was asked for is not the same as in range: Casper is 280 km off.
+        Assert.DoesNotContain(found, r => r.Callsign == "W7VNJ");
+        Assert.True(found.SequenceEqual(found.OrderBy(r => r.DistanceKm)));
+
+        var homeOnly = await Query(directory, "CO");
+        Assert.DoesNotContain(homeOnly, r => r.Callsign == "KC7SNO");
+    }
+
+    [Fact]
+    public async Task A_state_the_primary_source_cannot_answer_for_is_named_once_and_costs_only_itself()
+    {
+        using var cache = new ProviderCache(_dbPath);
+        cache.Put("repeaterbook", "ham:Colorado", RepeaterBookJson);
+        cache.Put("radioid", "state:Colorado", RadioIdJson);
+        foreach (var state in new[] { "Wyoming", "Nebraska" }) cache.Put("radioid", $"state:{state}", Nothing);
+        var directory = new RepeaterDirectory(new ProviderFetcher(cache, offline: true));
+
+        var found = await Query(directory, "CO", "WY", "NE");
+
+        Assert.Contains(found, r => r.Callsign == "W0UPS");
+        var warning = Assert.Single(directory.Warnings);
+        Assert.Contains("Wyoming, Nebraska", warning);
+        Assert.DoesNotContain("Colorado", warning);
+    }
+
     // ------------------------------------------------------- offsets the sources got wrong
 
     /// <summary>

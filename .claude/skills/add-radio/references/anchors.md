@@ -90,7 +90,7 @@ plugmatic write --radio <m> --plug <run-dir>
 ```
 
 This exists because the DCS inverted-polarity bit went untested across three radios for one
-reason: no repeater within 60 miles publishes an inverted code, so no generated codeplug ever
+reason: no repeater within about 100 km publishes an inverted code, so no generated codeplug ever
 contained one. Waiting for coverage to arrive by chance is how a gap survives three bring-ups.
 
 Its rule for admitting a channel is that the result must be **visible on the radio's screen** —

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Plugmatic.Core.Model;
 using YamlDotNet.RepresentationModel;
 using YamlDotNet.Serialization;
@@ -48,7 +49,13 @@ public sealed class BuildProfile
     public string Name { get; set; } = "default";
     /// <summary>Channel naming style: callsign (default) | frequency.</summary>
     public ChannelNameStyle NameStyle { get; set; } = ChannelNameStyle.Callsign;
-    public double RadiusMi { get; set; } = 60;
+    /// <summary>
+    /// Search radius in kilometres, the unit everything else here already speaks: provider
+    /// distances, the fetch table, `--radius` with no suffix. It was `radiusMi` once, alone in
+    /// miles; a profile still carrying that key is refused by <see cref="Load"/> rather than
+    /// quietly built at this default.
+    /// </summary>
+    public double RadiusKm { get; set; } = 100;
     public int MaxChannels { get; set; } = 1000;
     /// <summary>by-town | by-repeater | by-network</summary>
     public string ZoneStrategy { get; set; } = "by-town";
@@ -135,9 +142,31 @@ public sealed class BuildProfile
             .Build()
             .Deserialize<BuildProfile>(text)
             ?? throw new FormatException($"Empty profile: {path}");
+        // The loader ignores keys it does not know, so a profile from before the change of
+        // unit would otherwise lose its radius without a word and build at the default.
+        if (LegacyRadiusMiles(text) is { } miles)
+            throw new FormatException(
+                $"'radiusMi: {miles.ToString(CultureInfo.InvariantCulture)}' is no longer read: distances are in " +
+                $"kilometres. Replace that line with 'radiusKm: {Math.Round(miles * 1.609344).ToString(CultureInfo.InvariantCulture)}'.");
+        if (profile.RadiusKm <= 0)
+            throw new FormatException($"'radiusKm' must be more than zero (it is {profile.RadiusKm.ToString(CultureInfo.InvariantCulture)}).");
         profile.ChannelsYaml = ExtractSection(text, "channels");
         profile.Source = Path.GetFileName(path);
         return profile;
+    }
+
+    /// <summary>The value of a top-level `radiusMi` key, if the profile still has one.</summary>
+    private static double? LegacyRadiusMiles(string yaml)
+    {
+        var stream = new YamlStream();
+        stream.Load(new StringReader(yaml));
+        if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root)
+            return null;
+        foreach (var entry in root.Children)
+            if (entry.Key is YamlScalarNode { Value: "radiusMi" } && entry.Value is YamlScalarNode value)
+                return double.TryParse(value.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var miles)
+                    ? miles : 0;
+        return null;
     }
 
     /// <summary>
@@ -179,4 +208,17 @@ public sealed class BuildProfile
 
 public sealed record GmrsPolicy(bool TxEnabled, string? AcknowledgedUtc);
 
-public sealed record BuildResult(Codeplug Codeplug, List<string> Notes);
+/// <param name="Notes">What the build did that the operator did not ask for in so many
+/// words: a repeater skipped, a tone left off. Read once, mostly.</param>
+public sealed record BuildResult(Codeplug Codeplug, List<string> Notes)
+{
+    /// <summary>
+    /// What the build had to do to the plug's **shape** because of a limit of the radio, and
+    /// which the operator can undo by changing the profile. A town cut into two zones is the
+    /// case this exists for: the plug is valid and nothing is lost, but the zone list is not
+    /// the one that was asked for, and among forty notes about skipped repeaters nobody saw
+    /// the one line that said so. Towns combined to fit the radio's zone count, and a plug
+    /// past the profile's own channel budget, are the same kind of thing and are here too.
+    /// </summary>
+    public List<string> Warnings { get; init; } = [];
+}

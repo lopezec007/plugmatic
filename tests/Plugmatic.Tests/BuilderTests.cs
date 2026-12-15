@@ -335,6 +335,79 @@ public class BuilderTests
         Assert.Empty(CodeplugValidator.Validate(plug, Caps));
     }
 
+    /// <summary>
+    /// The stock DM-32UV's 31 lists of 16 were a limit a build was shaped around. A radio
+    /// that scans the zone it is in has neither number, and the build must not describe it
+    /// as one whose lists plugmatic has yet to model.
+    /// </summary>
+    [Fact]
+    public void A_radio_that_scans_its_zones_gets_no_scan_lists_and_is_told_so()
+    {
+        var caps = Plugmatic.Radios.Dm32uvRf.Format.Dm32uvRfCodec.Instance.Capabilities;
+        var result = new CodeplugBuilder(caps, new GeneralSettings { RadioId = 3217632, Callsign = "T" })
+            .Build(SampleRepeaters(), BuildProfile.ColoradoDefault(), new GmrsPolicy(false, null));
+
+        Assert.Empty(result.Codeplug.ScanLists);
+        Assert.All(result.Codeplug.Channels, ch => Assert.Null(ch.ScanListName));
+        Assert.Single(result.Notes, n => n.Contains("scans the zone you are in", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Notes, n => n.Contains("does not model", StringComparison.Ordinal));
+        Assert.Empty(CodeplugValidator.Validate(result.Codeplug, caps));
+    }
+
+    [Fact]
+    public void A_town_too_big_for_a_stock_zone_is_one_zone_on_radiofoundry()
+    {
+        // Same town, the two radios' real limits: 64 a zone on Baofeng's firmware, 80 on
+        // RadioFoundry. Sized to land between them, as Denver does from Fort Collins (79).
+        var town = CrowdedTown(repeaters: 10);
+        var settings = new GeneralSettings { RadioId = 3217632, Callsign = "T" };
+        var rf = Plugmatic.Radios.Dm32uvRf.Format.Dm32uvRfCodec.Instance.Capabilities;
+
+        var stock = new CodeplugBuilder(Caps, settings)
+            .Build(town, BuildProfile.ColoradoDefault(), new GmrsPolicy(false, null)).Codeplug;
+        var foundry = new CodeplugBuilder(rf, settings)
+            .Build(town, BuildProfile.ColoradoDefault(), new GmrsPolicy(false, null)).Codeplug;
+
+        static List<Zone> Fort(Codeplug plug) =>
+            [.. plug.Zones.Where(z => z.Name.StartsWith("Fort", StringComparison.Ordinal))];
+        int channels = Fort(foundry).Sum(z => z.ChannelNames.Count);
+        Assert.InRange(channels, Caps.MaxChannelsPerZone + 1, rf.MaxChannelsPerZone);
+
+        Assert.True(Fort(stock).Count >= 2, "expected the stock radio's 64-channel zones to split the town");
+        Assert.Equal("Fort Collins", Assert.Single(Fort(foundry)).Name);
+    }
+
+    // ------------------------------------------------------------ profile radius
+
+    private static BuildProfile LoadProfileText(string yaml)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"plugmatic-profile-{Guid.NewGuid():N}.yaml");
+        File.WriteAllText(path, yaml);
+        try { return BuildProfile.Load(path); }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void A_profiles_radius_is_in_kilometres_and_defaults_to_a_hundred()
+    {
+        Assert.Equal(100, new BuildProfile().RadiusKm);
+        Assert.Equal(100, LoadProfileText("name: bare\n").RadiusKm);
+        Assert.Equal(64.5, LoadProfileText("name: near\nradiusKm: 64.5\n").RadiusKm);
+    }
+
+    /// <summary>
+    /// The profile loader ignores keys it does not know. Without this an old profile's
+    /// `radiusMi: 25` would be dropped in silence and the build run at 100 km.
+    /// </summary>
+    [Fact]
+    public void A_profile_still_in_miles_is_refused_with_the_line_to_write_instead()
+    {
+        var e = Assert.Throws<FormatException>(() => LoadProfileText("name: old\nradiusMi: 60\n"));
+        Assert.Contains("radiusMi: 60", e.Message);
+        Assert.Contains("radiusKm: 97", e.Message);
+        Assert.Throws<FormatException>(() => LoadProfileText("name: none\nradiusKm: 0\n"));
+    }
+
     [Fact]
     public void Blank_callsign_defaults_to_the_dmr_id_digits()
     {
@@ -442,10 +515,11 @@ public class BuilderTests
     // ------------------------------------------------------------ zone splitting
 
     /// <summary>Two repeaters in one town, each with enough talkgroups to force a split.</summary>
-    private static List<Repeater> CrowdedTown()
+    private static List<Repeater> CrowdedTown(int repeaters = 2)
     {
         var list = new List<Repeater>();
-        foreach (var (call, mhz) in new[] { ("W0AAA", 448.100m), ("W0BBB", 448.200m) })
+        foreach (var (call, mhz) in Enumerable.Range(0, repeaters)
+                     .Select(i => ($"W0{(char)('A' + i)}{(char)('A' + i)}{(char)('A' + i)}", 448.100m + 0.1m * i)))
             list.Add(new Repeater
             {
                 Callsign = call, Output = Frequency.FromMHz(mhz),
@@ -455,12 +529,105 @@ public class BuilderTests
         return list;
     }
 
-    private static Codeplug BuildCrowded(int maxPerZone)
+    private static Codeplug BuildCrowded(int maxPerZone) => BuildCrowdedResult(maxPerZone).Codeplug;
+
+    private static BuildResult BuildCrowdedResult(int maxPerZone)
     {
         var caps = Caps with { MaxChannelsPerZone = maxPerZone };
         var builder = new CodeplugBuilder(caps, new GeneralSettings { RadioId = 3217632, Callsign = "T" });
-        return builder.Build(CrowdedTown(), BuildProfile.ColoradoDefault(),
-                             new GmrsPolicy(false, null)).Codeplug;
+        return builder.Build(CrowdedTown(), BuildProfile.ColoradoDefault(), new GmrsPolicy(false, null));
+    }
+
+    /// <summary>
+    /// A split leaves a valid plug with a zone list nobody asked for. It used to be one note
+    /// among dozens about skipped repeaters; it is a warning now, and says by how much the
+    /// town overshot, because that is what tells the operator which knob to turn.
+    /// </summary>
+    [Fact]
+    public void A_split_zone_is_a_warning_that_says_how_far_over_it_was()
+    {
+        var result = BuildCrowdedResult(maxPerZone: 10);
+        int channels = result.Codeplug.Zones
+            .Where(z => z.Name.StartsWith("Fort", StringComparison.Ordinal)).Sum(z => z.ChannelNames.Count);
+
+        // (At ten a zone the fixed GMRS zone splits as well; this is about the town.)
+        var warning = Assert.Single(result.Warnings, w => w.Contains("'Fort Collins'", StringComparison.Ordinal));
+        Assert.Contains($"zone 'Fort Collins' has {channels} channels, {channels - 10} more than the 10", warning);
+        Assert.Contains("W0AAA", warning);
+        Assert.Contains("W0BBB", warning);
+        Assert.Contains("maxTalkgroupsPerRepeater", warning);
+        Assert.DoesNotContain(result.Notes, n => n.Contains("split by repeater", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_build_in_which_every_zone_fits_warns_of_nothing()
+    {
+        Assert.Empty(BuildCrowdedResult(maxPerZone: 64).Warnings);
+    }
+
+    [Fact]
+    public void Towns_combined_to_fit_the_radios_zone_count_are_a_warning_too()
+    {
+        var towns = new[] { "Akron", "Boulder", "Denver", "Golden", "Lyons", "Vail" }
+            .Select((city, i) => new Repeater
+            {
+                Callsign = $"W0{(char)('A' + i)}Z", Output = Frequency.FromMHz(448.100m + 0.1m * i),
+                Input = Frequency.FromMHz(443.100m + 0.1m * i), Mode = RepeaterMode.Dmr, ColorCode = 1,
+                City = city, Lat = 40.57, Lon = -105.09, DistanceKm = 5 + i,
+            }).ToList();
+        var settings = new GeneralSettings { RadioId = 3217632, Callsign = "T" };
+        var roomy = new CodeplugBuilder(Caps, settings)
+            .Build(towns, BuildProfile.ColoradoDefault(), new GmrsPolicy(false, null));
+        Assert.Empty(roomy.Warnings);
+
+        // Two zones fewer than the plug wants: some towns have to share.
+        var tight = Caps with { MaxZones = roomy.Codeplug.Zones.Count - 2 };
+        var result = new CodeplugBuilder(tight, settings)
+            .Build(towns, BuildProfile.ColoradoDefault(), new GmrsPolicy(false, null));
+
+        Assert.Equal(tight.MaxZones, result.Codeplug.Zones.Count);
+        var warning = Assert.Single(result.Warnings);
+        Assert.Contains($"this radio holds {tight.MaxZones} zones; 6 place zones were combined into 4", warning);
+        Assert.Empty(CodeplugValidator.Validate(result.Codeplug, tight));
+    }
+
+    /// <summary>
+    /// A wide radius reaches the second user of a frequency pair. Where the radio could not
+    /// tell the two apart, the far one shares the near one's channel; where only the color
+    /// code differs they are two channels, and the build must not call them duplicates.
+    /// </summary>
+    [Fact]
+    public void Co_channel_repeaters_share_a_channel_only_when_the_radio_could_not_tell_them_apart()
+    {
+        static Repeater Dmr(string call, string city, int colorCode, double km) => new()
+        {
+            Callsign = call, Output = Frequency.FromMHz(446.7625m), Input = Frequency.FromMHz(441.7625m),
+            Mode = RepeaterMode.Dmr, ColorCode = colorCode, City = city, Lat = 40.57, Lon = -105.09, DistanceKm = km,
+        };
+        var repeaters = new List<Repeater>
+        {
+            Dmr("W0NEAR", "Fort Collins", 8, 5),
+            Dmr("K7FAR", "Fairplay", 7, 167),        // same pair, another color code: its own channels
+            Dmr("N0TWIN", "Fairplay", 7, 180),       // the same machine under a second callsign
+            Rep("KE0SJ", 447.625m, 442.625m), Rep("KD0MDP", 447.625m, 442.625m),
+        };
+        repeaters[3].City = "Lochbuie"; repeaters[4].City = "Falcon";
+        repeaters[3].UplinkTone = repeaters[4].UplinkTone = SelectiveCall.Ctcss(100.0m);
+
+        var result = new CodeplugBuilder(Caps, new GeneralSettings { RadioId = 3217632, Callsign = "T" })
+            .Build(repeaters, BuildProfile.ColoradoDefault(), new GmrsPolicy(false, null));
+        var plug = result.Codeplug;
+
+        Assert.Empty(CodeplugValidator.Validate(plug, Caps));
+        Assert.Contains(plug.Channels, c => c.Name.StartsWith("W0NEAR", StringComparison.Ordinal));
+        Assert.Contains(plug.Channels, c => c.Name.StartsWith("K7FAR", StringComparison.Ordinal));
+        Assert.DoesNotContain(plug.Channels, c => c.Name.StartsWith("N0TWIN", StringComparison.Ordinal));
+        Assert.DoesNotContain(plug.Channels, c => c.Name.StartsWith("KD0MDP", StringComparison.Ordinal));
+
+        // The far town still has a zone, and what it lists is the channel that exists.
+        Assert.Contains("KE0SJ", plug.Zones.Single(z => z.Name == "Falcon").ChannelNames);
+        Assert.Single(result.Notes, n => n.StartsWith("N0TWIN", StringComparison.Ordinal) && n.Contains("K7FAR"));
+        Assert.Single(result.Notes, n => n.StartsWith("KD0MDP", StringComparison.Ordinal) && n.Contains("KE0SJ"));
     }
 
     [Fact]

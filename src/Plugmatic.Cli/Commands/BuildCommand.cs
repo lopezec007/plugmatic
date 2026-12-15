@@ -19,7 +19,7 @@ public static class BuildCommand
         var format = new Option<string?>("--format");
         var radio = Common.RadioOption();
         var profileOpt = new Option<string?>("--profile") { Description = "Profile name (in ~/Plugmatic/config/profiles or ./profiles) or a yaml path" };
-        var radius = new Option<string?>("--radius") { Description = "Overrides the profile radius (60mi, 100km)" };
+        var radius = new Option<string?>("--radius") { Description = "Overrides the profile radius, in km (100, 100km)" };
         var noNoaa = new Option<bool>("--no-noaa");
         var offline = new Option<bool>("--offline");
         var outOpt = new Option<string?>("--out") { Description = "Also write generated.yaml here" };
@@ -72,7 +72,8 @@ public static class BuildCommand
             foreach (var w in userChannels.Warnings.Concat(userCheck.Warnings))
                 Console.WriteLine($"warning: {w}");
             if (pr.GetValue(noNoaa)) profile.Noaa = false;
-            var radiusText = pr.GetValue(radius) ?? $"{profile.RadiusMi}mi";
+            var radiusText = pr.GetValue(radius)
+                ?? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{profile.RadiusKm}km");
 
             var runs = new RunManager();
             var run = runs.CreateRun(def.Model, "build");
@@ -129,6 +130,9 @@ public static class BuildCommand
                     $"({p.Channels.Count(c => c is DigitalChannel)} DMR, {p.Channels.Count(c => c is AnalogChannel)} FM), " +
                     $"{p.Zones.Count} zones, {p.Contacts.Count} contacts, {p.RxGroupLists.Count} group lists.");
                 Console.WriteLine($"GMRS TX: {(gmrsEnabled ? $"ENABLED (acknowledged {ack})" : "disabled - GMRS channels RX-only")}");
+                // Before the notes, which can run to dozens of skipped repeaters: a warning
+                // is about the shape of the plug and is the line that should be seen.
+                foreach (var warning in result.Warnings) Console.WriteLine($"warning: {warning}");
                 foreach (var note in result.Notes) Console.WriteLine($"note: {note}");
                 Console.WriteLine($"\n{path}");
                 Console.WriteLine($"Write it with: plugmatic write --radio {def.Model} --plug {run.Directory}");

@@ -56,6 +56,13 @@ Flush the input buffer before PSEARCH. (source: both; verified: cross)
 
 (source: both, incl. capture lines 3–5; verified: cross)
 
+**This is Baofeng's firmware only.** A DM-32UV re-flashed with RadioFoundry does not
+answer `PSEARCH` at all — its host link drops bytes it does not recognise without a reply —
+so three silent tries here are also what that radio looks like. It is a separate model,
+`--radio dm32uv-rf`, with its own documents (`dm32uv-rf-protocol.md`,
+`dm32uv-rf-format.md`); the error for an unanswered `PSEARCH` says so.
+(source: RadioFoundry `docs/spec/cps-protocol.md`; verified: pending)
+
 ### 3.2 PASSSTA — password status
 
 - Send ASCII `PASSSTA` (7 bytes).

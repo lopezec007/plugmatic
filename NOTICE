@@ -11,6 +11,13 @@ copied or translated):
   §3.2 and docs/formats/*. No qdmr code is included in, copied into, translated,
   or ported to this repository.
 
+- RadioFoundry (github.com/radiofoundry/radiofoundry), MIT License, Copyright (c) 2026
+  The RadioFoundry Authors. Its published specifications, and facts read from its
+  source and reference client, are the basis of docs/formats/dm32uv-rf-protocol.md
+  and docs/formats/dm32uv-rf-format.md (as of commit 59fa5a15). FACTS ONLY: no
+  RadioFoundry code is included in, copied into, translated, or ported to this
+  repository.
+
 Data:
 - US ZIP centroid table derived from GeoNames (geonames.org), CC-BY 4.0.
 

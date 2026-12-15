@@ -43,6 +43,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                             UserChannelSet? userChannels = null)
     {
         var notes = new List<string>();
+        var warnings = new List<string>();
         var plug = new Codeplug();
         var names = new HashSet<string>(StringComparer.Ordinal);
         // Case-insensitive so a user channel asking for zone "gmrs" merges into the built-in
@@ -212,11 +213,35 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             return true;
         }
 
+        // Co-channel repeaters. A wide radius reaches the second user of a frequency pair, and
+        // where it also has the same tone — or, on DMR, the same color code, slot and
+        // talkgroup — the radio could not tell a channel for it from the one already made.
+        // The validator rejects such a pair as duplicates, so the far repeater does not get a
+        // copy: its zone lists the channel that exists, which works there exactly as well,
+        // and one note says so. Repeaters are nearest-first, so the near one keeps the name.
+        var channelByKey = plug.Channels
+            .GroupBy(CodeplugValidator.DuplicateKey)
+            .ToDictionary(g => g.Key, g => g.First().Name);
+        var sharedWith = new Dictionary<(Repeater Repeater, string Other), int>();
+        bool SharesExisting(Channel candidate, Repeater r, Zone zone)
+        {
+            if (!channelByKey.TryGetValue(CodeplugValidator.DuplicateKey(candidate), out var existing))
+                return false;
+            if (!zone.ChannelNames.Contains(existing)) zone.ChannelNames.Add(existing);
+            var key = (r, sourceOf.GetValueOrDefault(existing, ""));
+            sharedWith[key] = sharedWith.GetValueOrDefault(key) + 1;
+            return true;
+        }
+        void Register(Channel ch) => channelByKey.TryAdd(CodeplugValidator.DuplicateKey(ch), ch.Name);
+
         // ---- Ham analog ----
         if (profile.AnalogHam)
             foreach (var r in ordered.Where(r => r.Service == RepeaterService.Ham && r.HasFm && UsableInput(r)))
             {
                 if (!RepeaterRoom()) break;
+                var zone = ZoneFor(zones, profile, r, "Analog");
+                if (SharesExisting(new AnalogChannel { RxFrequency = r.Output, TxFrequency = r.Input, TxTone = r.UplinkTone }, r, zone))
+                    continue;
                 var ch = new AnalogChannel
                 {
                     Name = AnalogName(profile, r, names, caps.MaxNameLength),
@@ -229,8 +254,9 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     Admit = AdmitCriterion.ChannelFree,
                 };
                 plug.Channels.Add(ch);
+                Register(ch);
                 sourceOf[ch.Name] = r.Callsign;
-                ZoneFor(zones, profile, r, "Analog").ChannelNames.Add(ch.Name);
+                zone.ChannelNames.Add(ch.Name);
             }
 
         // ---- Ham DMR: one channel per (repeater x talkgroup) ----
@@ -243,6 +269,13 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                     if (!RepeaterRoom()) break;
                     var contactName = EnsureContact(plug, tg, caps.MaxNameLength, notes);
                     if (contactName is null) continue;
+                    var zone = ZoneFor(zones, profile, r, "DMR");
+                    if (SharesExisting(new DigitalChannel
+                        {
+                            RxFrequency = r.Output, TxFrequency = r.Input, ColorCode = r.ColorCode ?? 1,
+                            TimeSlot = slot == 2 ? TimeSlot.TS2 : TimeSlot.TS1, TxContactName = contactName,
+                        }, r, zone))
+                        continue;
                     var ch = new DigitalChannel
                     {
                         Name = DigitalName(profile, r, contactName, names, caps.MaxNameLength),
@@ -256,10 +289,17 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                         RxGroupListName = plug.RxGroupLists.FirstOrDefault()?.Name,
                     };
                     plug.Channels.Add(ch);
+                    Register(ch);
                     sourceOf[ch.Name] = r.Callsign;
-                    ZoneFor(zones, profile, r, "DMR").ChannelNames.Add(ch.Name);
+                    zone.ChannelNames.Add(ch.Name);
                 }
             }
+
+        foreach (var ((r, other), count) in sharedWith)
+            notes.Add($"{r.Callsign} {r.Output}{(r.City is { Length: > 0 } city ? $" ({city})" : "")}: " +
+                      (count == 1 ? "its channel" : $"{count} of its channels") + " would be identical to " +
+                      (other.Length > 0 ? $"{other}'s, a nearer repeater on the same pair" : "one already in the plug") +
+                      "; its zone lists " + (count == 1 ? "that one" : "those") + " instead of a copy.");
 
         // ---- Ham D-Star: one channel per repeater ----
         // Unlike DMR there is no talkgroup dimension to multiply out — a D-Star repeater is
@@ -494,7 +534,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
                 plug.Zones.Add(zone);
                 continue;
             }
-            foreach (var part in SplitByRepeater(zone, sourceOf, caps.MaxChannelsPerZone, caps.MaxNameLength, notes))
+            foreach (var part in SplitByRepeater(zone, sourceOf, caps.MaxChannelsPerZone, caps.MaxNameLength, warnings))
                 plug.Zones.Add(part);
         }
 
@@ -530,7 +570,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         // with 142 repeaters in range produces 32. Merging is done here, after the sort, so
         // it can keep the zones that are chosen deliberately and combine only the place ones.
         if (caps.HasZones && plug.Zones.Count > caps.MaxZones)
-            MergePlaceZones(plug, caps, z => Rank(z) == 3, notes);
+            MergePlaceZones(plug, caps, z => Rank(z) == 3, warnings);
 
         // ---- memory order on a radio with no zones ----
         // Where there is no zone selector the memory list *is* the interface, so the same
@@ -543,10 +583,10 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         BuildScanLists(plug, notes);
 
         if (plug.Channels.Count > profile.MaxChannels)
-            notes.Add($"NOTE: {plug.Channels.Count} channels exceed profile maxChannels {profile.MaxChannels}; " +
+            warnings.Add($"{plug.Channels.Count} channels exceed profile maxChannels {profile.MaxChannels}; " +
                       "reduce radius or talkgroup fan-out (channels are distance-sorted, nothing was cut silently).");
 
-        return new BuildResult(plug, notes);
+        return new BuildResult(plug, notes) { Warnings = warnings };
     }
 
     /// <summary>
@@ -613,6 +653,10 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
     /// marker first, then the zone's channels. The channel record's scan-list field is a
     /// 4-bit 1-based index, so only the first 15 lists are referencable — zones beyond
     /// that get no list (noted, not silent).
+    ///
+    /// Both limits — how many lists, and how many channels one holds — belong to the radio.
+    /// One that scans the zone it is in has neither, and gets no lists at all.
+    /// [RadioCapabilities.ScansWholeZone]
     /// </summary>
     private void BuildScanLists(Codeplug plug, List<string> notes)
     {
@@ -622,8 +666,11 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             // A radio that carries no scan lists at all does not need this said once per
             // zone; it is one fact about the radio, not a problem with each zone.
             if (plug.Zones.Count > 0)
-                notes.Add("Scan lists are not generated for this radio: plugmatic does not model " +
-                          "its scan-list section yet, so the radio's own lists are left as they are.");
+                notes.Add(caps.ScansWholeZone
+                    ? "No scan lists on this radio: it scans the zone you are in, every channel " +
+                      "of it, so each zone is its own scan list."
+                    : "Scan lists are not generated for this radio: plugmatic does not model " +
+                      "its scan-list section yet, so the radio's own lists are left as they are.");
             return;
         }
         var listNames = new HashSet<string>(StringComparer.Ordinal);
@@ -730,7 +777,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
     /// any zone stays in memory and is reachable by number.
     /// </summary>
     private static void MergePlaceZones(Codeplug plug, RadioCapabilities caps,
-                                        Func<Zone, bool> isPlace, List<string> notes)
+                                        Func<Zone, bool> isPlace, List<string> warnings)
     {
         var places = plug.Zones.Where(isPlace).ToList();
         if (places.Count == 0) return;
@@ -739,7 +786,7 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         int available = caps.MaxZones - reserved;
         if (available < 1)
         {
-            notes.Add($"NOTE: this radio holds {caps.MaxZones} zones and the fixed ones " +
+            warnings.Add($"this radio holds {caps.MaxZones} zones and the fixed ones " +
                       $"(yours, ham calling, GMRS, NOAA) already fill them, so {places.Count} " +
                       "place zone(s) were not created. Their channels are still in memory.");
             plug.Zones.RemoveAll(z => isPlace(z));
@@ -786,16 +833,16 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
         plug.Zones.RemoveAll(z => isPlace(z));
         plug.Zones.InsertRange(first < 0 ? plug.Zones.Count : first, merged);
 
-        notes.Add($"NOTE: this radio holds {caps.MaxZones} zones; {places.Count} place zones were " +
+        warnings.Add($"this radio holds {caps.MaxZones} zones; {places.Count} place zones were " +
                   $"combined into {merged.Count} (named \"first place +N\"). Channel names and " +
-                  "memory positions are unchanged." +
+                  "memory positions are unchanged. A smaller radius gives every place its own zone." +
                   (orphanZones > 0
                       ? $" {orphanZones} place zone(s) did not fit at all — their channels remain in memory."
                       : ""));
     }
 
     private static List<Zone> SplitByRepeater(
-        Zone zone, Dictionary<string, string> sourceOf, int limit, int nameWidth, List<string> notes)
+        Zone zone, Dictionary<string, string> sourceOf, int limit, int nameWidth, List<string> warnings)
     {
         // Group channels by their repeater, keeping the zone's existing (alphabetical) order.
         var groups = new List<List<string>>();
@@ -845,8 +892,15 @@ public sealed class CodeplugBuilder(RadioCapabilities caps, GeneralSettings? set
             })
             .ToList();
 
-        notes.Add($"Zone '{zone.Name}' holds {zone.ChannelNames.Count} channels but this radio allows " +
-                  $"{limit}; split by repeater into {named.Count}: {string.Join(", ", named.Select(p => p.Name))}.");
+        // A warning, not a note: the plug is valid, but the zone list is not the one the
+        // profile describes, and the operator can have it back by generating fewer channels.
+        // The overshoot is stated because it is what decides how: six over is one talkgroup,
+        // sixty over is a smaller radius.
+        int over = zone.ChannelNames.Count - limit;
+        warnings.Add($"zone '{zone.Name}' has {zone.ChannelNames.Count} channels, {over} more than the {limit} " +
+                     $"this radio holds in a zone, so it was split by repeater into {named.Count}: " +
+                     $"{string.Join(", ", named.Select(p => $"{p.Name} ({p.ChannelNames.Count})"))}. " +
+                     "To keep it whole, lower maxTalkgroupsPerRepeater or drop a talkgroup in the profile.");
         return named;
     }
 

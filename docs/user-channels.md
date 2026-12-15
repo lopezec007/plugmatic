@@ -9,7 +9,7 @@ settings, talkgroups and channels — in one file:
 
 ```yaml
 # profiles/colorado-default.yaml
-radiusMi: 60
+radiusKm: 100
 gmrs: true
 channels:
   - name: Home Simplex

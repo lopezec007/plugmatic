@@ -48,7 +48,7 @@
 # trying to tabulate it per radio.
 
 name: new-radio-tests
-radiusMi: 1                  # nothing is generated from repeater data; kept small deliberately
+radiusKm: 1                  # nothing is generated from repeater data; kept small deliberately
 maxChannels: 1000
 zoneStrategy: by-town
 nameStyle: callsign

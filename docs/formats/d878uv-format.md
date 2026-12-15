@@ -143,7 +143,7 @@ conversion, and `0x0325` → 445 later confirmed it at a value that reaches bit 
 **Polarity took two attempts, and the first was wrong.** Bit 15 had been credited as the
 inverted flag on the strength of nothing but being the only spare bit in the word — an
 assumption that sat in this document, the codec and the debt list, unchallenged, because no
-repeater within 60 miles publishes an inverted code and so no codeplug ever contained one.
+repeater within about 100 km publishes an inverted code and so no codeplug ever contained one.
 
 Testing it took a channel written on purpose: `Invert Test` at raw `0x8125` (D445, bit 15
 set), against `GMRS RU-Low` at `0x0125`, the same code with that bit clear, so the two differ

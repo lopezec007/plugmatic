@@ -50,7 +50,7 @@ public sealed class Ha1gCodec : IRadioCodec
             "channel 2 'CTC 254.1 T' transmit tone, receive off, zone Test CTCSS, this unit, 2026-08-23"),
 
         // The DCS polarity bit, on a channel built to attack it. This is the bit that sat
-        // unverified across three radios in this project because no repeater within 60 miles
+        // unverified across three radios in this project because no repeater within about 100 km
         // publishes an inverted code.
         new("DCS polarity", "0xC1EC", "D754I", () => ToneCodec.Decode(0xC1EC).ToString(),
             "channel 8 'DCS 754I T', zone Test DCS, this unit, 2026-08-23"),
