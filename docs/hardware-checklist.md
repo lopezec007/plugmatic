@@ -5,7 +5,9 @@ Preconditions for EVERY hardware session:
 - [ ] Programming cable fully seated at both ends; radio powered ON
 - [ ] No other program has the serial port open (CPS, modem-manager). Debian:
       `sudo systemctl stop ModemManager` if it grabs /dev/ttyUSB0
-- [ ] Serial permission: user in `dialout` (`sudo usermod -aG dialout $USER` + re-login)
+- [ ] Serial permission: `plugmatic doctor` passes the `dialout` check
+      (`sudo usermod -aG dialout $USER` + re-login; if doctor still fails after that,
+      reboot or `newgrp dialout` — a logout does not always refresh a session's groups)
 
 ## A. Bring-up ladder (once, during P2) — implementation spec §3.5
 

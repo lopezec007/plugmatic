@@ -1,4 +1,5 @@
 using System.CommandLine;
+using Plugmatic.Cli.Services;
 using Plugmatic.Core;
 using Plugmatic.Radios;
 
@@ -21,7 +22,9 @@ public static class DoctorCommand
         {
             var mark = ok ? "ok " : warnOnly ? "warn" : "FAIL";
             Console.WriteLine($"[{mark,-4}] {name}");
-            if (!ok && hint is not null) Console.WriteLine($"        {hint}");
+            if (!ok && hint is not null)
+                foreach (var line in hint.Split('\n'))
+                    Console.WriteLine($"        {line}");
             if (!ok && !warnOnly) failures++;
         }
 
@@ -35,17 +38,12 @@ public static class DoctorCommand
         // Serial access
         if (OperatingSystem.IsLinux())
         {
-            bool inDialout = false;
-            try
-            {
-                var groups = System.Diagnostics.Process.Start(
-                    new System.Diagnostics.ProcessStartInfo("id", "-nG") { RedirectStandardOutput = true });
-                inDialout = groups!.StandardOutput.ReadToEnd().Split(' ', '\n').Contains("dialout");
-                groups.WaitForExit();
-            }
-            catch { }
-            Check("user in 'dialout' group (serial access)", inDialout,
-                  "Run: sudo usermod -aG dialout $USER   then log out and back in.");
+            // Two different failures share this line: never added to the group, and added
+            // but not in this session. The second survives re-running usermod (and often a
+            // logout), so it gets its own explanation rather than the same command again.
+            var dialout = SerialAccess.Probe();
+            Check($"user in '{SerialAccess.Group}' group (serial access)", dialout == DialoutState.Active,
+                  string.Join("\n", SerialAccess.Hint(dialout)));
         }
 
         // Candidate port present

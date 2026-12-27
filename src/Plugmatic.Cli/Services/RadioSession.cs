@@ -149,11 +149,18 @@ public sealed class RadioSession : IAsyncDisposable
             string.Join("\n  ", candidates.Select(c => $"{c.Name} {c.VidPid} {c.Description}")), 1);
     }
 
-    private static string PermissionHint(string port, Exception e) =>
-        OperatingSystem.IsLinux() && e is UnauthorizedAccessException
-            ? $"\nHint: add yourself to the dialout group (sudo usermod -aG dialout $USER, then log out/in), " +
-              $"or for this session: sudo chmod a+rw {port}"
-            : "";
+    private static string PermissionHint(string port, Exception e)
+    {
+        if (!OperatingSystem.IsLinux() || e is not UnauthorizedAccessException) return "";
+        var state = SerialAccess.Probe();
+        // Already holding the group and still refused: the port is not dialout's to give
+        // (a udev rule, another owner), so group advice would be wrong. Say what to look at.
+        if (state == DialoutState.Active)
+            return $"\nHint: you are in '{SerialAccess.Group}' and it is active, so the port's own permissions are " +
+                   $"the problem: ls -l {port}";
+        return "\nHint: " + string.Join("\n      ", SerialAccess.Hint(state)) +
+               $"\n      Or for this plug-in only: sudo chmod a+rw {port}";
+    }
 
     public async ValueTask DisposeAsync()
     {

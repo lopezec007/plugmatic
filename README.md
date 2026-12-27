@@ -569,9 +569,16 @@ The programming cable shows up as `/dev/ttyUSB0` owned by group `dialout`:
 
 ```sh
 sudo usermod -aG dialout $USER   # then log out and back in
-# or, for the current session only:
+# or, until the cable is next unplugged:
 sudo chmod a+rw /dev/ttyUSB0
 ```
+
+Group membership is fixed when a session starts, so the change does nothing for
+terminals already open. On a systemd desktop it can also survive a logout: the
+per-user service manager may outlive the session, and terminals it launches inherit
+its old groups. If `plugmatic doctor` still fails the `dialout` check after logging
+back in, it will say that you are in the group but the terminal is not. Then either
+reboot, or run `newgrp dialout` for a shell that has the group now.
 
 If ModemManager grabs the port: `sudo systemctl stop ModemManager`.
 
